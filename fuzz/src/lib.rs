@@ -24,6 +24,7 @@ pub mod image;
 pub mod log_filter;
 pub mod lyrics;
 pub mod proxy;
+pub mod subsonic;
 pub mod tags;
 
 pub use api_key::api_key;
@@ -36,4 +37,5 @@ pub use image::image_thumbnail;
 pub use log_filter::log_filter;
 pub use lyrics::lrc_parse;
 pub use proxy::proxy;
+pub use subsonic::{subsonic_params, subsonic_xml};
 pub use tags::tags_read;

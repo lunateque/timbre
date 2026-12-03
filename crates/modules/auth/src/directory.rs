@@ -105,6 +105,7 @@ impl Auth {
 fn listed(row: devices::DeviceRow) -> DirectoryDevice {
     DirectoryDevice {
         id: row.id,
+        key_prefix: row.prefix,
         label: row.label,
         created: from_unix_millis(row.created),
         last_used: row.last_used.map(from_unix_millis),

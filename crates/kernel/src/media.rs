@@ -256,12 +256,21 @@ pub struct ClientCapabilities {
     pub direct_play: Vec<CodecProfile>,
     /// Preferred transcode target codecs in priority order.
     pub transcode_targets: Vec<TargetCodec>,
-    /// Global bitrate ceiling in kbps.
+    /// Global direct-play bitrate ceiling in kbps.
     pub max_bitrate_kbps: Option<u32>,
-    /// Global channel ceiling.
+    /// Optional separate bitrate ceiling for transcoded output in kbps.
+    /// Falls back to `max_bitrate_kbps` when unset.
+    pub max_transcode_bitrate_kbps: Option<u32>,
+    /// Global direct-play channel ceiling.
     pub max_channels: Option<u8>,
-    /// Global sample-rate ceiling in Hz.
+    /// Optional separate channel ceiling for transcoded output.
+    /// Falls back to `max_channels` when unset.
+    pub max_transcode_channels: Option<u8>,
+    /// Global direct-play sample-rate ceiling in Hz.
     pub max_sample_rate: Option<u32>,
+    /// Optional separate sample-rate ceiling for transcoded output in Hz.
+    /// Falls back to `max_sample_rate` when unset.
+    pub max_transcode_sample_rate: Option<u32>,
 }
 
 /// Why a track could not be played directly under the client's capabilities.

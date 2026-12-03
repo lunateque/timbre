@@ -107,8 +107,9 @@ fn decode_held(bytes: &[u8], limits: Limits) -> Fallible<DecodedImage> {
         .map_err(|error| decode_error(&error))
 }
 
-/// Resize with Lanczos3, preserving aspect ratio and setting the longer edge to `size`.
-/// A shorter edge rounds down to a minimum of one pixel.
+/// Resize with Lanczos3, preserving aspect ratio and capping the longer edge
+/// at `size` without upscaling smaller images. A shorter edge rounds down to a
+/// minimum of one pixel.
 ///
 /// # Errors
 /// Returns a size-limit or thumbnail failure.
@@ -118,7 +119,7 @@ pub fn resize(source: DecodedImage, size: u32, limits: Limits) -> Fallible<Decod
     }
     let (width, height) = source.dimensions();
     let long_edge = width.max(height);
-    if size == long_edge {
+    if size >= long_edge {
         return Ok(source);
     }
     let scaled = |dimension| {

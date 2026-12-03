@@ -4,6 +4,7 @@
 mod albums;
 mod art;
 mod catalog;
+mod catalog_extra;
 mod commands;
 mod config;
 mod credits;

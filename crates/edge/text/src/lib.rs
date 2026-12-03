@@ -8,8 +8,8 @@ use icu_properties::props::{GeneralCategory, GeneralCategoryGroup, Script};
 use icu_properties::script::ScriptWithExtensionsBorrowed;
 use std::borrow::Cow;
 
-/// Canonically decompose, remove nonspacing marks, and apply Unicode case folding.
-/// Punctuation and whitespace do not participate in matching.
+/// Canonically decompose, remove nonspacing marks and control characters, and
+/// apply Unicode case folding. Punctuation and whitespace do not participate.
 pub fn fold(text: &str) -> String {
     let categories = CodePointMapData::<GeneralCategory>::new();
     let normalized = DecomposingNormalizer::new_nfd().normalize(text);
@@ -17,6 +17,7 @@ pub fn fold(text: &str) -> String {
     filtered.extend(normalized.chars().filter(|&ch| {
         let category = categories.get(ch);
         category != GeneralCategory::NonspacingMark
+            && category != GeneralCategory::Control
             && !GeneralCategoryGroup::Punctuation.contains(category)
             && !ch.is_whitespace()
     }));
@@ -61,4 +62,14 @@ pub fn contains_cjk(text: &str) -> bool {
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing {
     pub use crate::{contains_cjk, fold, order_name};
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fold;
+
+    #[test]
+    fn fold_strips_nul_and_control_characters() {
+        assert_eq!(fold("hello\0world\x1f!"), "helloworld");
+    }
 }

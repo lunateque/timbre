@@ -58,7 +58,7 @@ fn extract(request: &Request) -> Extraction {
 
 /// The fake protocol's answer: one status per denial shape, its text in the
 /// body so a test can tell the shapes apart.
-fn deny(_: &Request, denial: Denial) -> Response {
+fn deny(_: &Ctx, _: &Request, denial: Denial) -> Response {
     let (status, label) = match denial {
         Denial::Missing => (401, "missing".to_owned()),
         Denial::Conflict => (400, "conflict".to_owned()),

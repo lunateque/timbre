@@ -113,7 +113,7 @@ fn bearer_credential(value: &[u8]) -> Extraction {
 /// server accepts (missing, rejected, or a scheme no module owns), 429 when the
 /// throttle refused to ask, 403 for a recognized caller without `hello.greet`,
 /// and 400 when the request offers more than one credential.
-fn deny_plain(_: &Request, denial: Denial) -> Response {
+fn deny_plain(_: &Ctx, _: &Request, denial: Denial) -> Response {
     let (status, text) = match denial {
         Denial::Missing => (401, "this greeting needs a bearer token\n".to_owned()),
         Denial::Rejected => (401, "the greeting did not accept that token\n".to_owned()),

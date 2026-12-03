@@ -59,6 +59,7 @@ fn issued(ctx: &Ctx, args: &[String]) -> Fallible {
     })?;
     let signal = DeviceIssued {
         device: id,
+        key_prefix: key.prefix,
         label: label.clone(),
         user,
         secret: key.secret,
@@ -101,6 +102,7 @@ fn reissued(ctx: &Ctx, args: &[String]) -> Fallible {
     // learns about the new one from the same signal as a first issue.
     let signal = DeviceIssued {
         device: device.id,
+        key_prefix: key.prefix,
         label: device.label,
         user,
         secret: key.secret,

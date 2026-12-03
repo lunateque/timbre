@@ -126,6 +126,20 @@ impl Catalog for FakeCatalog {
     fn genres(&self, _: &Ctx, _: PageRequest<'_>) -> Fallible<Page<Genre>> {
         unreachable!()
     }
+    fn tracks_by_genre(&self, _: &Ctx, _: &str, _: usize, _: usize) -> Fallible<Page<Track>> {
+        unreachable!()
+    }
+    fn random_tracks(
+        &self,
+        _: &Ctx,
+        _: timbre_kernel::catalog::RandomTracksFilter<'_>,
+        _: usize,
+    ) -> Fallible<Vec<Track>> {
+        unreachable!()
+    }
+    fn artist_tracks(&self, _: &Ctx, _: &str, _: PageRequest<'_>) -> Fallible<Page<Track>> {
+        unreachable!()
+    }
     fn search(&self, _: &Ctx, _: &str, _: SearchWindows) -> Fallible<SearchResults> {
         unreachable!()
     }

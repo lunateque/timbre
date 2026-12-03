@@ -24,9 +24,15 @@ timbre-hello = { workspace = true, optional = true }
 timbre-library = { workspace = true, optional = true }
 timbre-playlists = { workspace = true, optional = true }
 timbre-stream = { workspace = true, optional = true }
+timbre-subsonic = { workspace = true, optional = true }
+timbre-subsonic_legacy = { workspace = true, optional = true }
+
+[dev-dependencies]
+timbre-edge-crypto.workspace = true
+timbre-edge-subsonic.workspace = true
 
 [features]
-default = ["activity", "audit", "auth", "auth_guard", "folders", "hello", "library", "playlists", "stream"]
+default = ["activity", "audit", "auth", "auth_guard", "folders", "hello", "library", "playlists", "stream", "subsonic", "subsonic_legacy"]
 activity = ["dep:timbre-activity"]
 audit = ["dep:timbre-audit"]
 auth = ["dep:timbre-auth"]
@@ -36,6 +42,8 @@ hello = ["dep:timbre-hello"]
 library = ["dep:timbre-library"]
 playlists = ["dep:timbre-playlists"]
 stream = ["dep:timbre-stream"]
+subsonic = ["dep:timbre-subsonic"]
+subsonic_legacy = ["dep:timbre-subsonic_legacy"]
 
 [[test]]
 name = "auth_cli"

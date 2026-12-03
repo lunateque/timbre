@@ -95,7 +95,7 @@ pub enum Guard {
         /// request.
         extract: fn(&Request) -> Extraction,
         /// Renders the protocol's own answer to a denial.
-        deny: fn(&Request, Denial) -> Response,
+        deny: fn(&Ctx, &Request, Denial) -> Response,
     },
 }
 
@@ -128,8 +128,8 @@ impl Kernel {
             return Ok(Authorized { ctx, handler });
         };
         let credential = match extract(request) {
-            Extraction::None => return Err(deny(request, Denial::Missing)),
-            Extraction::Conflict => return Err(deny(request, Denial::Conflict)),
+            Extraction::None => return Err(deny(&ctx, request, Denial::Missing)),
+            Extraction::Conflict => return Err(deny(&ctx, request, Denial::Conflict)),
             Extraction::One(credential) => credential,
         };
         // The kind is read before `credential` moves into `authenticate`, so
@@ -148,18 +148,20 @@ impl Kernel {
                     // `deny` says what the client hears, the line and the
                     // signal say what happened.
                     ctx.report_forbidden(request.client, &identity.user, permission);
-                    Err(deny(request, Denial::Forbidden(permission)))
+                    Err(deny(&ctx, request, Denial::Forbidden(permission)))
                 }
             }
             // The wire never learns whether the secret was wrong or the
             // account disabled: `Rejected` collapses both so a probe cannot
             // tell an existing user from a wrong password. `Throttled` stays
             // distinct because the protocol must ask the client to slow down.
-            AuthOutcome::Rejected(RejectReason::Throttled) => Err(deny(request, Denial::Throttled)),
-            AuthOutcome::Rejected(RejectReason::Invalid | RejectReason::Disabled) => {
-                Err(deny(request, Denial::Rejected))
+            AuthOutcome::Rejected(RejectReason::Throttled) => {
+                Err(deny(&ctx, request, Denial::Throttled))
             }
-            AuthOutcome::Unsupported => Err(deny(request, Denial::Unsupported(kind))),
+            AuthOutcome::Rejected(RejectReason::Invalid | RejectReason::Disabled) => {
+                Err(deny(&ctx, request, Denial::Rejected))
+            }
+            AuthOutcome::Unsupported => Err(deny(&ctx, request, Denial::Unsupported(kind))),
         }
     }
 }

@@ -9,9 +9,9 @@ Point Timbre at the music on your computer or NAS and listen through the apps yo
 [OpenSubsonic](https://opensubsonic.netlify.app). Every feature is a module you can pull out, and the server keeps
 running without it.
 
-> **Not ready to play music yet.** The core, the library scanner, the folder view, user accounts with per-device
-> keys, listening activity, playlists and audio streaming with pure-Rust transcoding are built; the OpenSubsonic API
-> comes next. Follow the progress at [timbre.page](https://timbre.page).
+> **Pre-release.** The library scanner, folder view, per-device keys, listening activity, playlists, pure-Rust
+> transcoding and the OpenSubsonic API (with removable legacy Subsonic XML/MD5 support) all run today; built-in HTTPS
+> and `timbre init` come next before the first release. Follow the progress at [timbre.page](https://timbre.page).
 
 ## Modules
 
@@ -37,11 +37,13 @@ cargo build --release
 ./target/release/timbre user add anuar --admin     # a user, with every permission
 ./target/release/timbre device issue anuar phone   # a key for one device, printed once
 ./target/release/timbre audit --since 2026-11-01   # the security journal: refusals, users and keys
-./target/release/timbre serve                      # the server, with no protocol modules yet
+./target/release/timbre serve                      # serve the OpenSubsonic API on 127.0.0.1:4533
 ```
 
-Device keys are stored only as SHA-256 digests. Failed logins are throttled per address and per user, and every
-refused login, denied request and user or key change lands in the journal for a year.
+Device keys are stored only as SHA-256 digests by `auth`. Legacy Subsonic password and MD5-token clients are served by
+the removable `subsonic_legacy` module (encrypted at rest with a local key file); remove it to run an API-key-only JSON
+server. Failed logins are throttled per address and per user, and every refused login, denied request and user or key
+change lands in the journal for a year.
 
 A minimal `timbre.toml`:
 

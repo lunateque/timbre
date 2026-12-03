@@ -1,14 +1,14 @@
+use crate::catalog_extra::media_source_from;
 use crate::config::shared_db;
 use crate::failures::LibraryFailure;
 use crate::search::hydrate_page;
 use crate::store::{all, contained, id, one, open_contained, row_path, unsigned};
-use crate::{Library, media, scan, search, views};
+use crate::{Library, catalog_extra, media, scan, search, views};
 use timbre_edge_sqlite::rusqlite::{Connection, Params, params};
-use timbre_edge_tags::{Codec, Container};
 use timbre_edge_text::fold;
 use timbre_kernel::catalog::{
     Album, AlbumDetail, AlbumOrder, Artist, ArtistDetail, Catalog, Genre, Lyrics, MediaSource,
-    OpenedMedia, ScanStatus, SearchResults, SearchWindows, Track,
+    OpenedMedia, RandomTracksFilter, ScanStatus, SearchResults, SearchWindows, Track,
 };
 use timbre_kernel::{Ctx, Fallible, Page, PageRequest, page::Window};
 
@@ -163,6 +163,43 @@ impl Catalog for Library {
         })
     }
 
+    fn tracks_by_genre(
+        &self,
+        ctx: &Ctx,
+        genre: &str,
+        count: usize,
+        offset: usize,
+    ) -> Fallible<Page<Track>> {
+        let win = Window::from_offset(count, offset)?;
+        shared_db(ctx)?
+            .get(ctx)?
+            .read(|sql| catalog_extra::tracks_by_genre(sql, genre, win))
+    }
+
+    fn random_tracks(
+        &self,
+        ctx: &Ctx,
+        filter: RandomTracksFilter<'_>,
+        limit: usize,
+    ) -> Fallible<Vec<Track>> {
+        Window::check_limit(limit)?;
+        shared_db(ctx)?
+            .get(ctx)?
+            .read(|sql| catalog_extra::random_tracks(sql, filter, limit))
+    }
+
+    fn artist_tracks(
+        &self,
+        ctx: &Ctx,
+        artist_id: &str,
+        page: PageRequest<'_>,
+    ) -> Fallible<Page<Track>> {
+        let win = Window::new(page)?;
+        shared_db(ctx)?
+            .get(ctx)?
+            .read(|sql| catalog_extra::artist_tracks(sql, artist_id, win))
+    }
+
     fn search(&self, ctx: &Ctx, query: &str, windows: SearchWindows) -> Fallible<SearchResults> {
         let pages = [
             Window::from_offset(windows.artists.count, windows.artists.offset)?,
@@ -233,78 +270,6 @@ impl Catalog for Library {
             return Err(LibraryFailure::Forbidden.boxed());
         }
         scan::start(ctx, self, full)
-    }
-}
-
-fn media_source_from(
-    properties: &timbre_edge_tags::Properties,
-    path: std::path::PathBuf,
-    size: u64,
-) -> MediaSource {
-    MediaSource {
-        path,
-        container: container_name(properties.container).to_owned(),
-        codec: codec_name(properties.codec),
-        bitrate_kbps: properties.bitrate_kbps,
-        sample_rate: properties.sample_rate,
-        channels: properties.channels,
-        bit_depth: properties.bit_depth,
-        duration: properties.duration,
-        size,
-    }
-}
-
-/// Canonical container name. The tag crate's `Debug` spelling is a Rust
-/// detail; clients read these names, so the mapping is written out.
-fn container_name(container: Container) -> &'static str {
-    match container {
-        Container::Mpeg => "mp3",
-        Container::Flac => "flac",
-        Container::Ogg => "ogg",
-        Container::Mp4 => "mp4",
-        Container::Wav => "wav",
-        Container::Aiff => "aiff",
-        Container::WavPack => "wavpack",
-        Container::Ape => "ape",
-    }
-}
-
-/// Canonical codec name, including the numeric WAVE tags and AIFF-C
-/// four-character codes that carry no name of their own.
-fn codec_name(codec: Codec) -> String {
-    match codec {
-        Codec::Mp3 => "mp3".to_owned(),
-        Codec::Flac => "flac".to_owned(),
-        Codec::Vorbis => "vorbis".to_owned(),
-        Codec::Opus => "opus".to_owned(),
-        Codec::Aac => "aac".to_owned(),
-        Codec::Alac => "alac".to_owned(),
-        Codec::Pcm => "pcm".to_owned(),
-        Codec::WavPack => "wavpack".to_owned(),
-        Codec::MonkeyAudio => "ape".to_owned(),
-        Codec::Wav(tag) => match tag {
-            0x0001 | 0x0003 | 0xfffe => "pcm".to_owned(),
-            0x0002 | 0x0011 => "adpcm".to_owned(),
-            0x0006 => "alaw".to_owned(),
-            0x0007 => "mulaw".to_owned(),
-            0x0055 => "mp3".to_owned(),
-            0x2000 => "ac3".to_owned(),
-            other => format!("wav_{other:04x}"),
-        },
-        Codec::Aiff(code) => aiff_codec(code),
-    }
-}
-
-fn aiff_codec(code: [u8; 4]) -> String {
-    let name = String::from_utf8_lossy(&code).trim().to_ascii_lowercase();
-    match name.as_str() {
-        "none" | "sowt" | "twos" | "raw" | "in24" | "in32" | "fl32" | "fl64" => "pcm".to_owned(),
-        "alac" => "alac".to_owned(),
-        ".mp3" | "mp3" => "mp3".to_owned(),
-        "ima4" => "adpcm".to_owned(),
-        "ulaw" => "mulaw".to_owned(),
-        "alaw" => "alaw".to_owned(),
-        other => other.chars().filter(char::is_ascii_alphanumeric).collect(),
     }
 }
 

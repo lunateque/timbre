@@ -1,11 +1,19 @@
 use super::{Kernel, Registry};
-use crate::{Ctx, Fallible};
+use crate::{Ctx, Fallible, Permission};
 use std::sync::Arc;
 
 impl Registry {
     /// Register a startup check that reads this module's runtime settings.
     pub fn config_check(&mut self, check: fn(&Ctx) -> Fallible) {
         self.config_checks.push(check);
+    }
+
+    /// Whether `permission` was already declared on this registry.
+    #[must_use]
+    pub fn has_permission(&self, permission: Permission) -> bool {
+        self.permissions
+            .iter()
+            .any(|entry| entry.permission == permission)
     }
 }
 

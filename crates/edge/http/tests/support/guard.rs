@@ -79,7 +79,7 @@ pub(crate) fn extract_form(request: &Request) -> Extraction {
 /// The fake protocol's own refusal shape: its status plus a body naming
 /// the denial, and a wrong `content-length` the edge must strip like any
 /// other framing header before the response reaches the wire.
-pub(crate) fn deny(_: &Request, denial: Denial) -> Response {
+pub(crate) fn deny(_: &Ctx, _: &Request, denial: Denial) -> Response {
     let (status, label) = match denial {
         Denial::Missing => (401, "missing".to_owned()),
         Denial::Conflict => (400, "conflict".to_owned()),

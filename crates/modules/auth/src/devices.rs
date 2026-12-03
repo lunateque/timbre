@@ -10,6 +10,7 @@ use timbre_kernel::{Fallible, page::Window};
 /// A device as the directory and the CLI show it.
 pub(crate) struct DeviceRow {
     pub(crate) id: String,
+    pub(crate) prefix: String,
     pub(crate) user: String,
     pub(crate) label: String,
     pub(crate) created: i64,
@@ -27,18 +28,19 @@ pub(crate) struct Candidate {
     pub(crate) admin: bool,
 }
 
-const COLUMNS: &str = "d.id,u.name,d.label,d.created,d.expires,d.last_used,d.last_client \
+const COLUMNS: &str = "d.id,d.prefix,u.name,d.label,d.created,d.expires,d.last_used,d.last_client \
      FROM auth_devices d JOIN auth_users u ON u.id=d.user_id";
 
 fn device_row(row: &Row<'_>) -> timbre_edge_sqlite::rusqlite::Result<DeviceRow> {
     Ok(DeviceRow {
         id: row.get(0)?,
-        user: row.get(1)?,
-        label: row.get(2)?,
-        created: row.get(3)?,
-        expires: row.get(4)?,
-        last_used: row.get(5)?,
-        last_client: row.get(6)?,
+        prefix: row.get(1)?,
+        user: row.get(2)?,
+        label: row.get(3)?,
+        created: row.get(4)?,
+        expires: row.get(5)?,
+        last_used: row.get(6)?,
+        last_client: row.get(7)?,
     })
 }
 

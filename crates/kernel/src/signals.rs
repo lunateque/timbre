@@ -63,6 +63,9 @@ impl Signal for PermissionsChanged {}
 pub struct DeviceIssued {
     /// The opaque id of the device the secret belongs to.
     pub device: String,
+    /// Non-secret lookup prefix of the newly issued secret (matches
+    /// [`DirectoryDevice::key_prefix`](crate::directory::DirectoryDevice::key_prefix)).
+    pub key_prefix: String,
     /// The label its owner recognizes the device by.
     pub label: String,
     /// The user the device acts for.

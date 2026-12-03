@@ -8,7 +8,9 @@ decoding, header pair conversion, path parameter extraction, `X-Forwarded-For`
 resolution, `UserName::normalize`, the `[http]` config section, audio tags,
 bounded image thumbnails, enhanced LRC lyrics, RFC 9110 byte ranges and
 conditionals (`range_parse`, `http_cond`), the Ogg Opus muxer
-(`ogg_mux_roundtrip`) and the polyphase resampler (`resampler_invariance`). Each target drives
+(`ogg_mux_roundtrip`), the polyphase resampler (`resampler_invariance`),
+Subsonic wire/credential parsing (`subsonic_params`) and legacy Subsonic XML
+escaping (`subsonic_xml`). Each target drives
 the shipped parser (no copies: a parser change cannot silently leave the fuzzing
 behind) and keeps the benchmark's invariant style: round trips and
 differential checks that re-derive the answer from the documented contract
@@ -34,8 +36,9 @@ this is test code and asserts freely.
 
 ## Ports
 
-None: the harness directly drives the kernel, edge crates and the library's
-LRC parser. Only fuzzing may know concrete modules.
+None: the harness directly drives the kernel, edge crates, `auth`'s API key
+parser, `library`'s LRC parser, and `subsonic_legacy`'s XML serializer. Only
+fuzzing may know concrete modules.
 
 ## Signals
 

@@ -55,11 +55,12 @@ pub fn image_thumbnail(bytes: &[u8]) {
             },
         )
         .unwrap();
+        let target = size.min(longest);
         assert_eq!(
             output.dimensions(),
             (
-                (width * size / longest).max(1),
-                (height * size / longest).max(1)
+                (width * target / longest).max(1),
+                (height * target / longest).max(1)
             )
         );
     }

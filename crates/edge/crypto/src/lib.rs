@@ -1,17 +1,19 @@
-//! The crypto edge: random secrets, SHA-256 digests, constant-time
-//! comparison and the one text encoding secrets are written in.
-//!
-//! Nothing here knows what a secret means. [`random_bytes`] draws from the
-//! operating system, [`sha256`] hashes, [`Digest::matches`] compares without
-//! leaking where two digests differ, and [`base32`] turns bytes into the
-//! lowercase text a secret travels as (and strictly back).
+//! The crypto edge: random secrets, SHA-256 and HMAC-SHA256 digests, legacy
+//! MD5 digests, 256-bit `XChaCha20-Poly1305` AEAD, constant-time comparison
+//! and canonical base32 text encoding.
 
 #![warn(missing_docs)]
 
+pub mod aead;
 pub mod base32;
 mod digest;
 pub mod failures;
+mod hmac;
+pub mod md5;
 mod random;
 
+pub use aead::{AEAD_KEY_LENGTH, AeadKey, ZeroizingBytes, open, seal};
 pub use digest::{Digest, sha256};
+pub use hmac::hmac_sha256;
+pub use md5::{MD5_LENGTH, Md5Digest, md5_pair};
 pub use random::random_bytes;

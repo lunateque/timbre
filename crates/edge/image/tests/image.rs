@@ -70,6 +70,9 @@ fn decodes_supported_formats_and_encodes_jpeg_at_the_requested_size() {
         let jpeg = thumbnail(data.get_ref(), 6, LIMITS).unwrap();
         assert!(jpeg.starts_with(&[0xff, 0xd8]));
         assert_eq!(decode(&jpeg, LIMITS).unwrap().dimensions(), (6, 4));
+        // Requesting a larger size than the source never upscales it.
+        let unscaled = thumbnail(data.get_ref(), 64, LIMITS).unwrap();
+        assert_eq!(decode(&unscaled, LIMITS).unwrap().dimensions(), (12, 8));
     }
 }
 

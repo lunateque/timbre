@@ -2,7 +2,9 @@
 //! throttle, ask the provider that owns the kind, settle exactly once.
 
 use super::Ctx;
-use crate::credential::{AuthOutcome, Credential, RejectDetail, RejectReason, Throttle, Verdict};
+use crate::credential::{
+    AuthOutcome, Credential, CredentialKind, RejectDetail, RejectReason, Throttle, Verdict,
+};
 use crate::future::BoxFuture;
 use crate::identity::UserName;
 use crate::log::LogValue;
@@ -11,6 +13,18 @@ use crate::signals::AuthFailed;
 use std::net::IpAddr;
 
 impl Ctx {
+    /// Whether a credential provider is registered for `kind`.
+    #[must_use]
+    pub fn has_credential_provider(&self, kind: CredentialKind) -> bool {
+        self.kernel.credential_provider(kind).is_some()
+    }
+
+    /// Whether an authentication throttle is registered.
+    #[must_use]
+    pub fn has_throttle(&self) -> bool {
+        self.kernel.throttle().is_some()
+    }
+
     /// Check `credential` against the module that owns its kind, or report
     /// `Unsupported` when the kind has none. `client` is the address the
     /// attempt is attributed to, required so a CLI path cannot silently

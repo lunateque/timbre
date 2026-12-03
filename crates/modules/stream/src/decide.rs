@@ -38,21 +38,24 @@ pub(crate) fn decide_source(
 
     let src_rate = source.sample_rate.unwrap_or(48_000);
     let src_channels = source.channels.unwrap_or(2);
-    // Prefer the first requested target whose output rate stays within `max_sample_rate`.
+    let transcode_sr_cap = caps.max_transcode_sample_rate.or(caps.max_sample_rate);
+    let transcode_ch_cap = caps.max_transcode_channels.or(caps.max_channels);
+    // Prefer the first requested target whose output rate stays within the transcode ceiling.
     let target = caps
         .transcode_targets
         .iter()
         .copied()
-        .find(|&candidate| match caps.max_sample_rate {
+        .find(|&candidate| match transcode_sr_cap {
             Some(cap) => choose_output_rate(src_rate, candidate, Some(cap)) <= cap,
             None => true,
         })
         .or_else(|| caps.transcode_targets.first().copied())
         .unwrap_or(TargetCodec::Opus);
-    let sample_rate = choose_output_rate(src_rate, target, caps.max_sample_rate);
-    let channels = choose_output_channels(src_channels, caps.max_channels);
+    let sample_rate = choose_output_rate(src_rate, target, transcode_sr_cap);
+    let channels = choose_output_channels(src_channels, transcode_ch_cap);
     let default_kbps = settings.default_bitrate(target);
-    let requested = caps.max_bitrate_kbps.map(|cap| cap.min(default_kbps));
+    let transcode_cap = caps.max_transcode_bitrate_kbps.or(caps.max_bitrate_kbps);
+    let requested = transcode_cap.map(|cap| cap.min(default_kbps));
     let bitrate_kbps =
         choose_output_bitrate(target, requested, default_kbps, sample_rate, channels);
 
@@ -74,10 +77,11 @@ fn match_profile(
     if !profile.container.eq_ignore_ascii_case(&source.container) {
         return Err(TranscodeReason::UnsupportedContainer);
     }
-    if !profile
-        .codecs
-        .iter()
-        .any(|c| c.eq_ignore_ascii_case(&source.codec))
+    if !profile.codecs.is_empty()
+        && !profile
+            .codecs
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(&source.codec))
     {
         return Err(TranscodeReason::UnsupportedCodec);
     }
@@ -130,5 +134,68 @@ const fn reason_rank(reason: TranscodeReason) -> u8 {
         TranscodeReason::BitrateExceeded => 2,
         TranscodeReason::ChannelsExceeded => 3,
         TranscodeReason::SampleRateExceeded => 4,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    #[test]
+    fn transcode_channel_and_rate_caps_do_not_disqualify_direct_play() {
+        let source = MediaSource {
+            path: PathBuf::from("/music/hires.flac"),
+            container: "flac".to_owned(),
+            codec: "flac".to_owned(),
+            bitrate_kbps: Some(2500),
+            sample_rate: Some(96_000),
+            channels: Some(6),
+            bit_depth: Some(24),
+            duration: Duration::from_secs(30),
+            size: 10_000_000,
+        };
+        let caps = ClientCapabilities {
+            direct_play: vec![CodecProfile {
+                container: "flac".to_owned(),
+                codecs: vec!["flac".to_owned()],
+                max_bitrate_kbps: None,
+                max_channels: None,
+                max_sample_rate: None,
+            }],
+            transcode_targets: vec![TargetCodec::Opus],
+            max_transcode_bitrate_kbps: Some(128),
+            max_transcode_channels: Some(2),
+            max_transcode_sample_rate: Some(48_000),
+            ..ClientCapabilities::default()
+        };
+        assert_eq!(
+            decide_source(&source, &caps, Settings::default()),
+            PlaybackDecision::DirectPlay {
+                container: "flac".to_owned(),
+                codec: "flac".to_owned(),
+                bitrate_kbps: Some(2500),
+                sample_rate: Some(96_000),
+                channels: Some(6),
+            }
+        );
+
+        let non_direct = MediaSource {
+            container: "wav".to_owned(),
+            codec: "pcm".to_owned(),
+            ..source
+        };
+        assert_eq!(
+            decide_source(&non_direct, &caps, Settings::default()),
+            PlaybackDecision::Transcode {
+                codec: TargetCodec::Opus,
+                container: "ogg",
+                bitrate_kbps: 128,
+                sample_rate: 48_000,
+                channels: 2,
+                reason: TranscodeReason::UnsupportedContainer,
+            }
+        );
     }
 }

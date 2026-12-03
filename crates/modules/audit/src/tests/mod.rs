@@ -168,6 +168,7 @@ fn every_recorded_signal_becomes_one_row() {
     audit.ctx.publish(&DeviceIssued {
         user: user("alice"),
         device: "dev1".to_owned(),
+        key_prefix: "pfx1".to_owned(),
         label: "laptop".to_owned(),
         secret: Secret::new("super-secret-value".to_owned()),
     });

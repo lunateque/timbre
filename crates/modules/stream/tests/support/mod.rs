@@ -60,7 +60,7 @@ fn extract_bearer(req: &Request) -> Extraction {
         })
 }
 
-fn deny_test(_: &Request, _: Denial) -> Response {
+fn deny_test(_: &Ctx, _: &Request, _: Denial) -> Response {
     Response::new(401)
 }
 

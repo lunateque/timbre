@@ -127,3 +127,13 @@ fn ogg_mux_roundtrip_seeds_hold_their_invariants() {
 fn resampler_invariance_seeds_hold_their_invariants() {
     replay("resampler_invariance", timbre_fuzz::resampler_invariance);
 }
+
+#[test]
+fn subsonic_params_seeds_hold_their_invariants() {
+    replay("subsonic_params", timbre_fuzz::subsonic_params);
+}
+
+#[test]
+fn subsonic_xml_seeds_hold_their_invariants() {
+    replay("subsonic_xml", timbre_fuzz::subsonic_xml);
+}

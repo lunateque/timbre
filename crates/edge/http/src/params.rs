@@ -28,8 +28,16 @@ pub(crate) const SECRET_QUERY_WORDS: &[&str] = &[
 ];
 
 /// Query and form keys that are secret by their exact name: Subsonic's
-/// `p`/`t`/`s`, its `pwd`, and the short names verification flows use.
-pub(crate) const SECRET_QUERY_NAMES: &[&str] = &["p", "t", "s", "code", "pwd"];
+/// `p`/`t`/`s`, its `pwd`, signed `transcodeParams`, and verification codes.
+pub(crate) const SECRET_QUERY_NAMES: &[&str] = &[
+    "p",
+    "t",
+    "s",
+    "code",
+    "pwd",
+    "transcodeparams",
+    "transcode_params",
+];
 
 /// The header names whose values must never reach a log line: the edge logs
 /// no header value at all, and every future logger honors this list.
@@ -276,5 +284,7 @@ mod tests {
         assert!(is_secret_header("x-api-key"));
         assert!(is_secret_header("set-cookie"));
         assert!(!is_secret_header("content-type"));
+        assert!(is_secret_key("transcodeParams"));
+        assert!(is_secret_key("transcode_params"));
     }
 }

@@ -33,6 +33,19 @@ pub enum AlbumOrder<'a> {
     Random,
 }
 
+/// Optional filters for [`Catalog::random_tracks`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RandomTracksFilter<'a> {
+    /// Restrict to tracks carrying this genre (matched case- and diacritic-folded).
+    pub genre: Option<&'a str>,
+    /// Inclusive lower release-year bound (uses the album's year).
+    pub from_year: Option<u32>,
+    /// Inclusive upper release-year bound (uses the album's year).
+    pub to_year: Option<u32>,
+    /// Restrict to tracks located under this music root id.
+    pub root_id: Option<&'a str>,
+}
+
 /// Independent window in one category of a search result.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SearchWindow {
@@ -235,6 +248,43 @@ pub trait Catalog: Port {
     /// # Errors
     /// Returns a failure if the page cannot be read.
     fn genres(&self, ctx: &Ctx, page: PageRequest<'_>) -> Fallible<Page<Genre>>;
+
+    /// Tracks matching `genre`, ordered by order name then id, at most
+    /// [`MAX_PAGE_LIMIT`](crate::MAX_PAGE_LIMIT) per call.
+    ///
+    /// # Errors
+    /// Returns a failure if `count` exceeds the cap or the page cannot be read.
+    fn tracks_by_genre(
+        &self,
+        ctx: &Ctx,
+        genre: &str,
+        count: usize,
+        offset: usize,
+    ) -> Fallible<Page<Track>>;
+
+    /// Up to `limit` tracks in random order matching `filter`, at most
+    /// [`MAX_PAGE_LIMIT`](crate::MAX_PAGE_LIMIT) per call.
+    ///
+    /// # Errors
+    /// Returns a failure if `limit` exceeds the cap or tracks cannot be read.
+    fn random_tracks(
+        &self,
+        ctx: &Ctx,
+        filter: RandomTracksFilter<'_>,
+        limit: usize,
+    ) -> Fallible<Vec<Track>>;
+
+    /// Tracks credited to `artist_id` (directly or through their albums),
+    /// ordered by order name then id.
+    ///
+    /// # Errors
+    /// Returns a failure if `artist_id` is absent or the page cannot be read.
+    fn artist_tracks(
+        &self,
+        ctx: &Ctx,
+        artist_id: &str,
+        page: PageRequest<'_>,
+    ) -> Fallible<Page<Track>>;
 
     /// Search names and display credits. Each category is ordered by order
     /// name, then id, including when the query is empty. This is the one

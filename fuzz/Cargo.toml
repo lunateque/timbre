@@ -37,9 +37,11 @@ timbre-edge-byteserve = { path = "../crates/edge/byteserve", features = ["fuzzin
 timbre-edge-codec = { path = "../crates/edge/codec", features = ["fuzzing"] }
 timbre-edge-http = { path = "../crates/edge/http", features = ["fuzzing"] }
 timbre-edge-image = { path = "../crates/edge/image", features = ["fuzzing"] }
+timbre-edge-subsonic = { path = "../crates/edge/subsonic", features = ["fuzzing"] }
 timbre-edge-tags = { path = "../crates/edge/tags", features = ["fuzzing"] }
 timbre-kernel = { path = "../crates/kernel" }
 timbre-library = { path = "../crates/modules/library", features = ["fuzzing"] }
+timbre-subsonic_legacy = { path = "../crates/modules/subsonic_legacy", features = ["fuzzing"] }
 
 # Each target is one parser family; a crash names the family it reached.
 [[bin]]
@@ -149,6 +151,22 @@ bench = false
 [[bin]]
 name = "resampler_invariance"
 path = "fuzz_targets/resampler_invariance.rs"
+required-features = ["fuzz-targets"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "subsonic_params"
+path = "fuzz_targets/subsonic_params.rs"
+required-features = ["fuzz-targets"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "subsonic_xml"
+path = "fuzz_targets/subsonic_xml.rs"
 required-features = ["fuzz-targets"]
 test = false
 doc = false

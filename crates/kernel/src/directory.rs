@@ -28,6 +28,9 @@ pub struct DirectoryUser {
 pub struct DirectoryDevice {
     /// The opaque device id, as `DeviceIssued` and `DeviceRevoked` carry it.
     pub id: String,
+    /// Non-secret lookup prefix of the device's current active secret; rotates
+    /// whenever the device secret is reissued.
+    pub key_prefix: String,
     /// The label its owner recognizes it by.
     pub label: String,
     /// When the device was issued.

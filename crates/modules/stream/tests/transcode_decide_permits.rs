@@ -43,6 +43,7 @@ fn opus_direct_plays_within_bitrate_and_transcodes_above() {
         max_bitrate_kbps: Some(160),
         max_channels: Some(2),
         max_sample_rate: Some(48_000),
+        ..ClientCapabilities::default()
     };
     let decision = block_on(media.decide(&ctx, "opus_track", opus_caps)).unwrap();
     assert!(matches!(
@@ -63,6 +64,7 @@ fn opus_direct_plays_within_bitrate_and_transcodes_above() {
         max_bitrate_kbps: Some(96),
         max_channels: Some(2),
         max_sample_rate: Some(48_000),
+        ..ClientCapabilities::default()
     };
     let low_decision = block_on(media.decide(&ctx, "opus_track", low_br_caps)).unwrap();
     assert_eq!(
@@ -97,6 +99,7 @@ fn decide_output_matches_transcode_and_head_probe() {
         max_bitrate_kbps: Some(128),
         max_channels: Some(1),
         max_sample_rate: Some(48_000),
+        ..ClientCapabilities::default()
     };
     let decision = block_on(media.decide(&ctx, "hires", caps)).unwrap();
     let PlaybackDecision::Transcode {
@@ -171,6 +174,7 @@ fn decide_fails_closed_on_unknown_metadata_and_picks_rate_compatible_target() {
         max_bitrate_kbps: Some(128),
         max_channels: Some(2),
         max_sample_rate: Some(44_100),
+        ..ClientCapabilities::default()
     };
     let picked = block_on(media.decide(&ctx, "unknown_meta", limited_caps.clone())).unwrap();
     assert_eq!(
