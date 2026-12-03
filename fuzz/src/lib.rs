@@ -15,6 +15,8 @@
 //! would forbid them.
 
 pub mod api_key;
+pub mod byteserve;
+pub mod codec;
 pub mod config;
 pub mod http;
 pub mod identity;
@@ -25,6 +27,8 @@ pub mod proxy;
 pub mod tags;
 
 pub use api_key::api_key;
+pub use byteserve::{http_cond, range_parse};
+pub use codec::{ogg_mux_roundtrip, resampler_invariance};
 pub use config::config;
 pub use http::{form_roundtrip, http_head};
 pub use identity::identity;

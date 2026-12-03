@@ -25,7 +25,8 @@ pub(crate) async fn handle(
     let started = Instant::now();
     let id = RequestId::new(crate::serve::next_request_id());
     let request_ctx = ctx.with_request(id);
-    let answered = process(&request_ctx, &limits, peer, incoming).await;
+    let mut answered = process(&request_ctx, &limits, peer, incoming).await;
+    answered.reply = body::strip_head_body(&answered.method, answered.reply);
     let status = u64::from(answered.reply.status().as_u16());
     let bytes = body::body_bytes(&answered.reply);
     let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -45,8 +46,7 @@ pub(crate) async fn handle(
     if let Some(user) = answered.user.as_ref() {
         fields.push(("user", user));
     }
-    // `Ctx::log` filters like the macro would; `http.request` stays out
-    // of the wire under `TIMBRE_LOG=warn` either way.
+    // `Ctx::log` filters like the macro would.
     answered.ctx.log(Level::Info, &REQUEST, &fields);
     answered.reply
 }
@@ -345,21 +345,21 @@ async fn run_guard(
             );
             Guarded::TimedOut
         }
-        Ok(Err(denied)) => Guarded::Denied(body::to_hyper(denied, request_ctx)),
+        Ok(Err(denied)) => Guarded::Denied(body::to_hyper(denied, request_ctx, request.method)),
         Ok(Ok(authorized)) => Guarded::Passed(authorized),
     }
 }
 
 /// Run the authorized handler under the deadline and turn its outcome into
-/// the reply. The deadline bounds the time until the handler produces its
-/// response; a streaming body written after that is not cut short by it, so
-/// a long audio download survives however long it takes.
+/// the reply. The deadline bounds producing the response; a streamed body
+/// written after that is not cut short by it.
 async fn dispatch(
     authorized: timbre_kernel::Authorized,
     request: Request,
     timeout: Duration,
     answered_ctx: &Ctx,
 ) -> HyperReply {
+    let method = request.method;
     match tokio::time::timeout(timeout, authorized.run(request)).await {
         Err(_elapsed) => {
             let failure = HttpFailure::HandlerTimeout;
@@ -372,7 +372,7 @@ async fn dispatch(
             );
             body::plain(failure.status(), Some(failure.public_message().to_owned()))
         }
-        Ok(Ok(response)) => body::to_hyper(response, answered_ctx),
+        Ok(Ok(response)) => body::to_hyper(response, answered_ctx, method),
         Ok(Err(failure)) => {
             let status = failure.status();
             log!(

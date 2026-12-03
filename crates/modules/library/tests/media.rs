@@ -284,3 +284,100 @@ fn synced_sidecar_wins_over_plain_without_discarding_other_languages() {
     assert!(!lyrics[0].synced);
     assert_eq!(&*lyrics[0].lines[0].text, "embedded first");
 }
+
+#[test]
+fn open_media_reads_live_size_and_populates_audio_properties() {
+    use std::io::Read as _;
+    let library = Fixture::new(&["music"]);
+    library.flac("release/live.flac", &[("TITLE", "Live")]);
+    library.scan(false);
+    let ctx = library.ctx();
+    let catalog = Fixture::catalog(&ctx);
+    let track_id = library.id("Live");
+    let source = catalog.media_source(&ctx, &track_id).unwrap();
+    assert!(source.sample_rate.is_some());
+    assert!(source.channels.is_some());
+    assert!(source.bit_depth.is_some());
+
+    // Append bytes on disk without rescanning: open_media must report the live
+    // descriptor length instead of the scanned database row.
+    let disk_path = library.path("release/live.flac");
+    let mut raw = fs::read(&disk_path).unwrap();
+    let original_len = u64::try_from(raw.len()).unwrap();
+    assert_eq!(source.size, original_len);
+    raw.extend_from_slice(b"extra-bytes");
+    fs::write(&disk_path, &raw).unwrap();
+
+    let mut opened = catalog.open_media(&ctx, &track_id).unwrap();
+    assert_eq!(opened.source.size, original_len + 11);
+    assert_eq!(opened.source.sample_rate, source.sample_rate);
+    assert_eq!(opened.source.channels, source.channels);
+    let mut read_back = Vec::new();
+    opened.file.read_to_end(&mut read_back).unwrap();
+    assert_eq!(read_back, raw);
+
+    // Removing the file must fail open_media with library.not_found.
+    fs::remove_file(&disk_path).unwrap();
+    assert_eq!(
+        catalog
+            .open_media(&ctx, &track_id)
+            .unwrap_err()
+            .code()
+            .as_str(),
+        "library.not_found"
+    );
+}
+
+#[test]
+fn open_media_refuses_directories_and_symlinks_outside_root() {
+    let library = Fixture::new(&["music"]);
+    library.flac("release/safe.flac", &[("TITLE", "Safe")]);
+    library.scan(false);
+    let track_id = library.id("Safe");
+    let disk_path = library.path("release/safe.flac");
+
+    // Removing the root from config without rescanning must refuse open_media.
+    library.change_roots(&[]);
+    let empty_ctx = library.ctx();
+    assert_eq!(
+        Fixture::catalog(&empty_ctx)
+            .open_media(&empty_ctx, &track_id)
+            .unwrap_err()
+            .code()
+            .as_str(),
+        "library.not_found"
+    );
+    library.change_roots(&["music"]);
+    let ctx = library.ctx();
+    let catalog = Fixture::catalog(&ctx);
+
+    // Replacing the tracked path with a directory must be refused.
+    fs::remove_file(&disk_path).unwrap();
+    fs::create_dir(&disk_path).unwrap();
+    assert_eq!(
+        catalog
+            .open_media(&ctx, &track_id)
+            .unwrap_err()
+            .code()
+            .as_str(),
+        "library.not_found"
+    );
+
+    // On Unix, swapping the path for a symlink targeting a file outside the
+    // configured library root must also be refused by open_contained.
+    #[cfg(unix)]
+    {
+        fs::remove_dir(&disk_path).unwrap();
+        let outside = library.data("outside.flac");
+        fs::write(&outside, b"outside-secret").unwrap();
+        std::os::unix::fs::symlink(&outside, &disk_path).unwrap();
+        assert_eq!(
+            catalog
+                .open_media(&ctx, &track_id)
+                .unwrap_err()
+                .code()
+                .as_str(),
+            "library.not_found"
+        );
+    }
+}

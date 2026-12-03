@@ -6,22 +6,23 @@ use crate::params::{MAX_LOGGED_VALUE_BYTES, clip};
 use http_body_util::{Empty, Full};
 use hyper::body::{Bytes, Frame};
 use timbre_kernel::Ctx;
-use timbre_kernel::http::{Body, Response};
+use timbre_kernel::http::{Body, Method, Response};
 
 /// The headers that describe the transfer framing rather than the payload:
 /// hyper derives them from the body it is handing out, so a kernel
 /// `Response` carrying its own (possibly wrong) value must not reach the wire
-/// with it. The one exception is `content-length` on a stream, which
-/// [`to_hyper`] passes through when the handler's value is well-formed: hyper
-/// cannot know a stream's size and an audio client cannot seek without the
-/// header. A stale `content-length` shorter than the body desynchronizes a
-/// keep-alive connection; a `connection` or `upgrade` value the edge did not
-/// negotiate does the same.
+/// with it. Two exceptions allow a validated `content-length` through:
+/// `Body::Stream` (hyper cannot size a stream itself) and `HEAD` responses on
+/// 200 or 206 with `Body::Empty` (allowing byte-serving handlers to report
+/// resource size without opening a stream). Framing headers are never passed
+/// on 1xx, 204 or 304.
 const FRAMING_HEADERS: &[&str] = &[
     "content-length",
     "transfer-encoding",
     "connection",
     "keep-alive",
+    "proxy-connection",
+    "te",
     "upgrade",
 ];
 
@@ -39,12 +40,10 @@ pub(crate) enum Reply {
 /// The kernel `Chunks` stream seen as a hyper `Body`.
 pub(crate) struct Streamed {
     inner: std::pin::Pin<Box<dyn timbre_kernel::http::Chunks + Send>>,
-    /// The byte count a handler declared for this stream, once trusted and
-    /// on the wire as `content-length`; `None` when the handler declared
-    /// nothing or its declaration was refused. Reporting it as the body's
-    /// exact size is what lets hyper frame the response by length and the
-    /// request log count a stream whose size was known up front.
-    declared: Option<u64>,
+    /// Remaining bytes permitted under the handler's trusted `content-length`;
+    /// `None` when undeclared or refused. Enforced during polling (for HTTP/2
+    /// parity) and reported by `size_hint`.
+    remaining: Option<u64>,
     /// A stream that fails mid-body cannot fail the response any more: the
     /// head is already written. The context is what remains, so the failure
     /// reaches the log with its code.
@@ -71,6 +70,14 @@ impl hyper::body::Body for Reply {
         }
     }
 
+    fn is_end_stream(&self) -> bool {
+        match self {
+            Self::Empty(body) => http_body::Body::is_end_stream(body),
+            Self::Full(body) => http_body::Body::is_end_stream(body),
+            Self::Streamed(_) => false,
+        }
+    }
+
     fn size_hint(&self) -> http_body::SizeHint {
         // The log's `bytes` field reads this; an undeclared stream stays
         // unknown, a declared one reports the promised length.
@@ -91,10 +98,36 @@ impl hyper::body::Body for Streamed {
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let this = std::pin::Pin::into_inner(self);
+        if this.remaining == Some(0) {
+            return std::task::Poll::Ready(None);
+        }
         match this.inner.as_mut().poll_chunk(cx) {
             std::task::Poll::Pending => std::task::Poll::Pending,
-            std::task::Poll::Ready(None) => std::task::Poll::Ready(None),
-            std::task::Poll::Ready(Some(Ok(chunk))) => {
+            std::task::Poll::Ready(None) => {
+                if this.remaining.is_some_and(|rem| rem > 0) {
+                    timbre_kernel::log!(
+                        this.ctx,
+                        warn,
+                        crate::log_events::STREAM_FAILED,
+                        code = "http.stream_short"
+                    );
+                    return std::task::Poll::Ready(Some(Err(
+                        "stream ended before declared content-length".into(),
+                    )));
+                }
+                std::task::Poll::Ready(None)
+            }
+            std::task::Poll::Ready(Some(Ok(mut chunk))) => {
+                if let Some(rem) = &mut this.remaining {
+                    let len = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
+                    if len > *rem {
+                        let keep = usize::try_from(*rem).unwrap_or(chunk.len());
+                        chunk.truncate(keep);
+                        *rem = 0;
+                    } else {
+                        *rem -= len;
+                    }
+                }
                 std::task::Poll::Ready(Some(Ok(Frame::data(Bytes::from(chunk)))))
             }
             std::task::Poll::Ready(Some(Err(failure))) => {
@@ -110,11 +143,9 @@ impl hyper::body::Body for Streamed {
     }
 
     fn size_hint(&self) -> http_body::SizeHint {
-        // The declared length is a promise the edge keeps to hyper: with it
-        // set exact, hyper frames the response by length instead of chunked
-        // (so `HEAD` carries the header with no body) and a stream that ends
-        // before it errors the connection rather than desynchronizing it.
-        self.declared
+        // The remaining declared length is a promise the edge keeps to hyper
+        // and reports to the request log before polling begins.
+        self.remaining
             .map_or_else(http_body::SizeHint::new, http_body::SizeHint::with_exact)
     }
 }
@@ -127,7 +158,7 @@ pub(crate) fn reply(body: Body, ctx: &Ctx, declared: Option<u64>) -> Reply {
         Body::Bytes(bytes) => Reply::Full(Full::new(Bytes::from(bytes))),
         Body::Stream(chunks) => Reply::Streamed(Streamed {
             inner: chunks,
-            declared,
+            remaining: declared,
             ctx: ctx.clone(),
         }),
     }
@@ -135,29 +166,70 @@ pub(crate) fn reply(body: Body, ctx: &Ctx, declared: Option<u64>) -> Reply {
 
 /// Convert a kernel response; a refused builder means a header name the wire
 /// rejects, which is the server's fault: 500.
-pub(crate) fn to_hyper(response: Response, ctx: &Ctx) -> http::Response<Reply> {
-    // A stream is the one body hyper cannot size itself, so its handler's
-    // `content-length` is the only framing header the edge may pass through,
-    // and only when the value is one the edge trusts (see
-    // [`declared_length`]). A `HEAD` handler that answers with the stream it
-    // would have sent keeps the header too: hyper suppresses the body bytes
-    // for `HEAD` but never a framing header it was given.
-    let declared = match &response.body {
-        Body::Stream(_) => declared_length(&response.headers, ctx),
-        Body::Empty | Body::Bytes(_) => None,
+pub(crate) fn to_hyper(response: Response, ctx: &Ctx, method: Method) -> http::Response<Reply> {
+    if response.status < 200 {
+        let fallback = plain(500, Some("The server failed to answer.".to_owned()));
+        return strip_head_body(method.as_str(), fallback);
+    }
+    let bodyless = matches!(response.status, 204 | 304);
+    let (body, declared, wire_length) = if bodyless {
+        (Body::Empty, None, None)
+    } else if method == Method::Head {
+        let len = match &response.body {
+            Body::Bytes(bytes) => Some(u64::try_from(bytes.len()).unwrap_or(u64::MAX)),
+            Body::Stream(_) => declared_length(&response.headers, ctx),
+            Body::Empty if matches!(response.status, 200 | 206) => {
+                declared_length(&response.headers, ctx)
+            }
+            Body::Empty => None,
+        };
+        (Body::Empty, None, len)
+    } else {
+        match response.body {
+            Body::Stream(chunks) => {
+                let len = declared_length(&response.headers, ctx);
+                (Body::Stream(chunks), len, len)
+            }
+            other => (other, None, None),
+        }
     };
     let mut builder = http::Response::builder().status(response.status);
     for (name, value) in &response.headers {
-        let pass_through = declared.is_some() && name.eq_ignore_ascii_case("content-length");
-        if is_framing_header(name) && !pass_through {
+        if is_framing_header(name) {
             continue;
         }
         builder = builder.header(name.as_str(), value.clone());
     }
-    match builder.body(reply(response.body, ctx, declared)) {
-        Ok(built) => built,
-        Err(_) => plain(500, Some("The server failed to answer.".to_owned())),
+    if let Some(length) = wire_length {
+        builder = builder.header("content-length", length.to_string());
     }
+    match builder.body(reply(body, ctx, declared)) {
+        Ok(built) => built,
+        Err(_) => strip_head_body(
+            method.as_str(),
+            plain(500, Some("The server failed to answer.".to_owned())),
+        ),
+    }
+}
+
+/// Ensure a `HEAD` reply never carries body frames on HTTP/2, preserving a
+/// canonical `content-length` on non-bodyless statuses when absent.
+pub(crate) fn strip_head_body(method: &str, reply: http::Response<Reply>) -> http::Response<Reply> {
+    if method != "HEAD" || matches!(reply.body(), Reply::Empty(_)) {
+        return reply;
+    }
+    let (mut parts, body) = reply.into_parts();
+    let status = parts.status.as_u16();
+    if status >= 200
+        && !matches!(status, 204 | 304)
+        && !parts.headers.contains_key(http::header::CONTENT_LENGTH)
+        && let Some(exact) = http_body::Body::size_hint(&body).exact()
+    {
+        parts
+            .headers
+            .insert(http::header::CONTENT_LENGTH, http::HeaderValue::from(exact));
+    }
+    http::Response::from_parts(parts, Reply::Empty(Empty::new()))
 }
 
 /// The size a handler declared for a streamed body: exactly one

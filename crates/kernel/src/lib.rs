@@ -48,6 +48,7 @@ pub mod identity;
 mod jobs;
 pub mod library_tree;
 mod log;
+pub mod media;
 pub mod migration;
 mod names;
 pub mod page;

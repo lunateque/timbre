@@ -13,7 +13,7 @@ use timbre_edge_config::Config;
 use timbre_edge_sqlite::SharedDatabase;
 use timbre_kernel::catalog::{
     Album, AlbumDetail, AlbumOrder, Artist, ArtistDetail, Catalog, Genre, Lyrics, MediaSource,
-    ReplayGain, ScanStatus, SearchResults, SearchWindows, Track,
+    OpenedMedia, ReplayGain, ScanStatus, SearchResults, SearchWindows, Track,
 };
 use timbre_kernel::identity::UserName;
 use timbre_kernel::page::{Page, PageRequest, Window};
@@ -133,6 +133,9 @@ impl Catalog for FakeCatalog {
         unreachable!()
     }
     fn media_source(&self, _: &Ctx, _: &str) -> Fallible<MediaSource> {
+        unreachable!()
+    }
+    fn open_media(&self, _: &Ctx, _: &str) -> Fallible<OpenedMedia> {
         unreachable!()
     }
     fn scan_status(&self, _: &Ctx) -> Fallible<ScanStatus> {

@@ -6,7 +6,9 @@ The fuzzing harness: `cargo-fuzz` (libFuzzer, ADR 0003) targets over the
 real outside-facing parsers - request-target normalization, query and form
 decoding, header pair conversion, path parameter extraction, `X-Forwarded-For`
 resolution, `UserName::normalize`, the `[http]` config section, audio tags,
-bounded image thumbnails and enhanced LRC lyrics. Each target drives
+bounded image thumbnails, enhanced LRC lyrics, RFC 9110 byte ranges and
+conditionals (`range_parse`, `http_cond`), the Ogg Opus muxer
+(`ogg_mux_roundtrip`) and the polyphase resampler (`resampler_invariance`). Each target drives
 the shipped parser (no copies: a parser change cannot silently leave the fuzzing
 behind) and keeps the benchmark's invariant style: round trips and
 differential checks that re-derive the answer from the documented contract

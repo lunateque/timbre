@@ -45,10 +45,11 @@ plus the `AccessDenied` signal.
 
 ## Ports
 
-`Catalog`, `Artwork`, `LibraryTree`, `Folders`, `Directory`, `Activity` and
-`Playlists` describe the music catalog, art, scanned directory tree, visible
-folder browsing, paged account/device listing, per-user listening activity and
-user-owned playlists respectively.
+`Catalog`, `Artwork`, `LibraryTree`, `Folders`, `Directory`, `Activity`,
+`Playlists` and `Media` describe the music catalog (including containment-verified
+`Catalog::open_media`), art, scanned directory tree, visible folder browsing,
+paged account/device listing, per-user listening activity, user-owned playlists
+and protocol-agnostic audio delivery/transcoding respectively.
 Consumers must tolerate a port's absence. The host
 installs shared runtime resources at `Registry::finish_with_resources`;
 modules can read them with `Ctx::resource` but cannot register resources.

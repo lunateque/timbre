@@ -60,9 +60,9 @@ pub enum Body {
     /// HTTP edge spawns, so the borrowed body must cross threads by shared
     /// reference, not only by move.
     ///
-    /// A stream is the one body whose size the HTTP edge cannot see, so it
-    /// is the one body whose `content-length` the edge honours: see
-    /// [`Response`].
+    /// A stream is one body whose size the HTTP edge cannot see, so its
+    /// `content-length` passes through when well-formed (alongside `HEAD` on
+    /// 200 or 206 with `Body::Empty`): see [`Response`].
     Stream(Pin<Box<dyn Chunks + Send + Sync>>),
 }
 
@@ -139,13 +139,13 @@ impl Request {
 /// One outgoing response.
 ///
 /// The HTTP edge owns the transfer framing: a `content-length`,
-/// `transfer-encoding`, `connection`, `keep-alive` or `upgrade` header set
-/// here is dropped so hyper frames the reply from the body it is handed.
-/// The exception is `content-length` on a [`Body::Stream`], which hyper
-/// cannot derive: when exactly one such header carries one well-formed
-/// length (ASCII digits a `u64` holds), the edge puts it on the wire and
-/// the stream must produce exactly that many bytes; anything else the
-/// handler declares is dropped like the rest of the framing headers.
+/// `transfer-encoding`, `connection`, `keep-alive`, `proxy-connection`, `te`
+/// or `upgrade` header set here is dropped so hyper frames the reply from the
+/// body it is handed. Two exceptions pass a validated `content-length`
+/// through: [`Body::Stream`] (where the stream must emit that exact byte
+/// count) and `HEAD` responses on 200 or 206 with [`Body::Empty`] (for
+/// byte-serving metadata probes without opening a stream). Framing headers are
+/// never passed on 1xx, 204 or 304.
 pub struct Response {
     /// The HTTP status.
     pub status: u16,

@@ -23,9 +23,10 @@ timbre-folders = { workspace = true, optional = true }
 timbre-hello = { workspace = true, optional = true }
 timbre-library = { workspace = true, optional = true }
 timbre-playlists = { workspace = true, optional = true }
+timbre-stream = { workspace = true, optional = true }
 
 [features]
-default = ["activity", "audit", "auth", "auth_guard", "folders", "hello", "library", "playlists"]
+default = ["activity", "audit", "auth", "auth_guard", "folders", "hello", "library", "playlists", "stream"]
 activity = ["dep:timbre-activity"]
 audit = ["dep:timbre-audit"]
 auth = ["dep:timbre-auth"]
@@ -34,6 +35,7 @@ folders = ["dep:timbre-folders"]
 hello = ["dep:timbre-hello"]
 library = ["dep:timbre-library"]
 playlists = ["dep:timbre-playlists"]
+stream = ["dep:timbre-stream"]
 
 [[test]]
 name = "auth_cli"

@@ -29,7 +29,7 @@ pub const GUARD_TIMEOUT: LogEvent = LogEvent::new("http.guard_timeout");
 /// the body ends where it broke, so only the log says so.
 pub const STREAM_FAILED: LogEvent = LogEvent::new("http.stream_failed");
 /// A handler put a `content-length` the edge cannot trust on a streamed
-/// response, so it was dropped and hyper framed the body instead; `value` is
+/// response or a `HEAD` 200/206 empty response, so it was dropped; `value` is
 /// the received text.
 pub const CONTENT_LENGTH_INVALID: LogEvent = LogEvent::new("http.content_length_invalid");
 /// A peer already holds `max_connections_per_client` connections; its new

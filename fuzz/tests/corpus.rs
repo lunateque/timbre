@@ -107,3 +107,23 @@ fn lrc_parse_seeds_hold_their_invariants() {
 fn api_key_parse_seeds_hold_their_invariants() {
     replay("api_key_parse", timbre_fuzz::api_key);
 }
+
+#[test]
+fn range_parse_seeds_hold_their_invariants() {
+    replay("range_parse", timbre_fuzz::range_parse);
+}
+
+#[test]
+fn http_cond_seeds_hold_their_invariants() {
+    replay("http_cond", timbre_fuzz::http_cond);
+}
+
+#[test]
+fn ogg_mux_roundtrip_seeds_hold_their_invariants() {
+    replay("ogg_mux_roundtrip", timbre_fuzz::ogg_mux_roundtrip);
+}
+
+#[test]
+fn resampler_invariance_seeds_hold_their_invariants() {
+    replay("resampler_invariance", timbre_fuzz::resampler_invariance);
+}

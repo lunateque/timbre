@@ -1,8 +1,12 @@
-# Tag keys and crate names are identifiers, not English words: ID3v2 frame ids
-# (TPE1, TPOS), MP4 atoms (nam, wrk) and the `flate2` crate.
+# Tag keys, container atoms, crate names and Symphonia field names are
+# identifiers, not English words: ID3v2 frame ids (TPE1, TPOS), MP4 atoms
+# (nam, wrk, trak), Core Audio Format (caf), `flate2`, and `TimeBase::numer`.
 [default.extend-words]
 nam = "nam"
 wrk = "wrk"
 tpe = "tpe"
 tpos = "tpos"
 flate = "flate"
+caf = "caf"
+trak = "trak"
+numer = "numer"

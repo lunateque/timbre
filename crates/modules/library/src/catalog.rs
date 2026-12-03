@@ -1,14 +1,14 @@
 use crate::config::shared_db;
 use crate::failures::LibraryFailure;
 use crate::search::hydrate_page;
-use crate::store::{all, contained, id, one, row_path, unsigned};
+use crate::store::{all, contained, id, one, open_contained, row_path, unsigned};
 use crate::{Library, media, scan, search, views};
 use timbre_edge_sqlite::rusqlite::{Connection, Params, params};
 use timbre_edge_tags::{Codec, Container};
 use timbre_edge_text::fold;
 use timbre_kernel::catalog::{
     Album, AlbumDetail, AlbumOrder, Artist, ArtistDetail, Catalog, Genre, Lyrics, MediaSource,
-    ScanStatus, SearchResults, SearchWindows, Track,
+    OpenedMedia, ScanStatus, SearchResults, SearchWindows, Track,
 };
 use timbre_kernel::{Ctx, Fallible, Page, PageRequest, page::Window};
 
@@ -184,16 +184,41 @@ impl Catalog for Library {
 
     fn media_source(&self, ctx: &Ctx, track: &str) -> Fallible<MediaSource> {
         let track = id(track)?;
-        shared_db(ctx)?.get(ctx)?.read(|sql| {
+        let live_roots = crate::store::active_roots(self.settings.get());
+        let (properties, paths) = shared_db(ctx)?.get(ctx)?.read(|sql| {
             let properties = views::source(sql, track)?.properties;
             let paths = all(sql, "SELECT t.canonical,r.path,p.size FROM library_tracks t JOIN library_track_paths p ON t.id=p.track_id JOIN library_roots r ON r.id=p.root_id WHERE t.id=?1 ORDER BY r.ordinal,p.relative", [track], |row| Ok((row_path(row, 0)?, row_path(row, 1)?, unsigned(row, 2)?)))?;
-            for (path, root, size) in paths {
-                if let Ok(path) = contained(&path, &root) {
-                    return Ok(MediaSource { path, container: container_name(properties.container).to_owned(), codec: codec_name(properties.codec), bitrate_kbps: properties.bitrate_kbps, duration: properties.duration, size });
-                }
+            Ok((properties, paths))
+        })?;
+        for (path, root, size) in paths {
+            if live_roots.iter().any(|live| live == &root)
+                && let Ok(path) = contained(&path, &root)
+            {
+                return Ok(media_source_from(&properties, path, size));
             }
-            Err(LibraryFailure::NotFound.boxed())
-        })
+        }
+        Err(LibraryFailure::NotFound.boxed())
+    }
+
+    fn open_media(&self, ctx: &Ctx, track: &str) -> Fallible<OpenedMedia> {
+        let track = id(track)?;
+        let live_roots = crate::store::active_roots(self.settings.get());
+        let (properties, paths) = shared_db(ctx)?.get(ctx)?.read(|sql| {
+            let properties = views::source(sql, track)?.properties;
+            let paths = all(sql, "SELECT t.canonical,r.path FROM library_tracks t JOIN library_track_paths p ON t.id=p.track_id JOIN library_roots r ON r.id=p.root_id WHERE t.id=?1 ORDER BY r.ordinal,p.relative", [track], |row| Ok((row_path(row, 0)?, row_path(row, 1)?)))?;
+            Ok((properties, paths))
+        })?;
+        for (path, root) in paths {
+            if live_roots.iter().any(|live| live == &root)
+                && let Ok((file, canonical, size)) = open_contained(&path, &root)
+            {
+                return Ok(OpenedMedia {
+                    file,
+                    source: media_source_from(&properties, canonical, size),
+                });
+            }
+        }
+        Err(LibraryFailure::NotFound.boxed())
     }
 
     fn scan_status(&self, ctx: &Ctx) -> Fallible<ScanStatus> {
@@ -208,6 +233,24 @@ impl Catalog for Library {
             return Err(LibraryFailure::Forbidden.boxed());
         }
         scan::start(ctx, self, full)
+    }
+}
+
+fn media_source_from(
+    properties: &timbre_edge_tags::Properties,
+    path: std::path::PathBuf,
+    size: u64,
+) -> MediaSource {
+    MediaSource {
+        path,
+        container: container_name(properties.container).to_owned(),
+        codec: codec_name(properties.codec),
+        bitrate_kbps: properties.bitrate_kbps,
+        sample_rate: properties.sample_rate,
+        channels: properties.channels,
+        bit_depth: properties.bit_depth,
+        duration: properties.duration,
+        size,
     }
 }
 

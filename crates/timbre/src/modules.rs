@@ -13,7 +13,8 @@ use timbre_kernel::{Fallible, Registry};
         feature = "folders",
         feature = "hello",
         feature = "library",
-        feature = "playlists"
+        feature = "playlists",
+        feature = "stream"
     )),
     expect(
         clippy::unnecessary_wraps,
@@ -38,5 +39,7 @@ pub(crate) fn registry() -> Fallible<Registry> {
     let registry = registry.module("library", timbre_library::register)?;
     #[cfg(feature = "playlists")]
     let registry = registry.module("playlists", timbre_playlists::register)?;
+    #[cfg(feature = "stream")]
+    let registry = registry.module("stream", timbre_stream::register)?;
     Ok(registry)
 }

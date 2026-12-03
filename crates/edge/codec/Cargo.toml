@@ -1,0 +1,22 @@
+[package]
+name = "timbre-edge-codec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["aac-simd"]
+aac-simd = ["rusty_aac/simd"]
+fuzzing = []
+
+[dependencies]
+opus-pure.workspace = true
+rusty_aac.workspace = true
+rusty_mp3.workspace = true
+symphonia.workspace = true
+timbre-kernel.workspace = true
+
+[lints]
+workspace = true

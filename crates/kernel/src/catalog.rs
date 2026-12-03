@@ -105,10 +105,25 @@ pub struct MediaSource {
     pub codec: String,
     /// Audio bit rate, in kilobits per second, when known.
     pub bitrate_kbps: Option<u32>,
+    /// Samples per second, when known.
+    pub sample_rate: Option<u32>,
+    /// Number of audio channels, when known.
+    pub channels: Option<u8>,
+    /// Bits per sample when meaningful for the codec.
+    pub bit_depth: Option<u8>,
     /// Playing time.
     pub duration: Duration,
     /// File size in bytes.
     pub size: u64,
+}
+
+/// An opened, containment-verified audio file paired with its catalog source.
+#[derive(Debug)]
+pub struct OpenedMedia {
+    /// Opened regular file handle; metadata and reads come from this descriptor.
+    pub file: std::fs::File,
+    /// Catalog source metadata with `size` refreshed from the open file.
+    pub source: MediaSource,
 }
 
 /// Progress of the current scan, or its last result when idle.
@@ -242,6 +257,13 @@ pub trait Catalog: Port {
     /// # Errors
     /// Returns a failure if the track has no readable source.
     fn media_source(&self, ctx: &Ctx, track: &str) -> Fallible<MediaSource>;
+
+    /// Open the scanned audio file for this track id after verifying that it
+    /// stays contained under its configured library root.
+    ///
+    /// # Errors
+    /// Returns a failure if the track is missing, outside its root, or unreadable.
+    fn open_media(&self, ctx: &Ctx, track: &str) -> Fallible<OpenedMedia>;
 
     /// Current scan status.
     ///

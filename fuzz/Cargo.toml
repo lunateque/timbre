@@ -33,6 +33,8 @@ fuzz-targets = ["dep:libfuzzer-sys"]
 form_urlencoded = "1.2.2"
 libfuzzer-sys = { version = "0.4.13", optional = true }
 timbre-auth = { path = "../crates/modules/auth", features = ["fuzzing"] }
+timbre-edge-byteserve = { path = "../crates/edge/byteserve", features = ["fuzzing"] }
+timbre-edge-codec = { path = "../crates/edge/codec", features = ["fuzzing"] }
 timbre-edge-http = { path = "../crates/edge/http", features = ["fuzzing"] }
 timbre-edge-image = { path = "../crates/edge/image", features = ["fuzzing"] }
 timbre-edge-tags = { path = "../crates/edge/tags", features = ["fuzzing"] }
@@ -115,6 +117,38 @@ bench = false
 [[bin]]
 name = "lrc_parse"
 path = "fuzz_targets/lrc_parse.rs"
+required-features = ["fuzz-targets"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "range_parse"
+path = "fuzz_targets/range_parse.rs"
+required-features = ["fuzz-targets"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_cond"
+path = "fuzz_targets/http_cond.rs"
+required-features = ["fuzz-targets"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ogg_mux_roundtrip"
+path = "fuzz_targets/ogg_mux_roundtrip.rs"
+required-features = ["fuzz-targets"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "resampler_invariance"
+path = "fuzz_targets/resampler_invariance.rs"
 required-features = ["fuzz-targets"]
 test = false
 doc = false

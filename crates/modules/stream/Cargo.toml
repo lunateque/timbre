@@ -1,0 +1,20 @@
+[package]
+name = "timbre-stream"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+timbre-edge-codec.workspace = true
+timbre-edge-config.workspace = true
+timbre-edge-crypto.workspace = true
+timbre-kernel.workspace = true
+
+[dev-dependencies]
+timbre-edge-byteserve.workspace = true
+timbre-kernel = { workspace = true, features = ["testing"] }

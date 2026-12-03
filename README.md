@@ -10,8 +10,8 @@ Point Timbre at the music on your computer or NAS and listen through the apps yo
 running without it.
 
 > **Not ready to play music yet.** The core, the library scanner, the folder view, user accounts with per-device
-> keys, listening activity and playlists are built; streaming and the OpenSubsonic API come next. Follow the progress
-> at [timbre.page](https://timbre.page).
+> keys, listening activity, playlists and audio streaming with pure-Rust transcoding are built; the OpenSubsonic API
+> comes next. Follow the progress at [timbre.page](https://timbre.page).
 
 ## Modules
 

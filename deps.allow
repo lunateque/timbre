@@ -27,3 +27,7 @@ icu_properties identifies combining marks, punctuation and CJK scripts
 sha2 hashes device secrets with SHA-256, the digest `auth` stores instead of the secret
 subtle compares digests in constant time, so a wrong secret leaks nothing by how long it took
 getrandom draws device secrets from the operating system's generator
+symphonia decodes audio containers and codecs in edge/codec without C or FFmpeg
+opus-pure decodes Ogg Opus inputs and encodes Opus streams in edge/codec
+rusty_mp3 encodes streaming CBR MP3 output and parses Layer III frame headers in edge/codec
+rusty_aac encodes streaming AAC-LC ADTS output and parses ADTS frame headers in edge/codec

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kernel", "crates/timbre", "crates/modules/activity", "crates/modules/audit", "crates/modules/auth", "crates/modules/auth_guard", "crates/modules/folders", "crates/modules/hello", "crates/modules/library", "crates/modules/playlists", "crates/edge/runtime", "crates/edge/http", "crates/edge/sqlite", "crates/edge/config", "crates/edge/crypto", "crates/edge/tags", "crates/edge/image", "crates/edge/fswatch", "crates/edge/text", "xtask"]
+members = ["crates/kernel", "crates/timbre", "crates/modules/activity", "crates/modules/audit", "crates/modules/auth", "crates/modules/auth_guard", "crates/modules/folders", "crates/modules/hello", "crates/modules/library", "crates/modules/playlists", "crates/modules/stream", "crates/edge/byteserve", "crates/edge/codec", "crates/edge/runtime", "crates/edge/http", "crates/edge/sqlite", "crates/edge/config", "crates/edge/crypto", "crates/edge/tags", "crates/edge/image", "crates/edge/fswatch", "crates/edge/text", "xtask"]
 # `fuzz/` is its own workspace (own `[workspace]` and lockfile): nightly and
 # clang live there and the stable gate must not resolve or build it.
 exclude = ["fuzz"]
@@ -28,14 +28,20 @@ icu_properties = "=2.4.0"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 lofty = "=0.25.5"
 notify = "=9.0.0"
+opus-pure = "=0.2.5"
 percent-encoding = "2.3.2"
 ra-ap-rustc_lexer = "=0.185.0"
 rusqlite = "0.43.0"
+rusty_aac = { version = "=2.3.0", default-features = false }
+rusty_mp3 = "=1.2.2"
 serde = "1.0.229"
 serde_json = "1.0.154"
 sha2 = "=0.11.1"
 socket2 = { version = "0.6.5", features = ["all"] }
 subtle = "=2.6.1"
+symphonia = { version = "=0.6.1", default-features = false, features = ["opt-simd", "aac", "adpcm", "alac", "flac", "mp1", "mp2", "mp3", "pcm", "vorbis", "aiff", "caf", "isomp4", "mkv", "ogg", "wav", "all-meta"] }
+timbre-edge-byteserve = { path = "crates/edge/byteserve" }
+timbre-edge-codec = { path = "crates/edge/codec" }
 timbre-edge-config = { path = "crates/edge/config" }
 timbre-edge-crypto = { path = "crates/edge/crypto" }
 timbre-edge-fswatch = { path = "crates/edge/fswatch" }
@@ -54,6 +60,7 @@ timbre-folders = { path = "crates/modules/folders" }
 timbre-hello = { path = "crates/modules/hello" }
 timbre-library = { path = "crates/modules/library" }
 timbre-playlists = { path = "crates/modules/playlists" }
+timbre-stream = { path = "crates/modules/stream" }
 tokio = "1.54.1"
 toml = "1.2.1"
 xxhash-rust = { version = "=0.8.21", features = ["xxh3"] }

@@ -46,22 +46,21 @@ IPv6 peers and forwarded hops are treated as IPv4 for proxy trust,
 connection limits and request identity; a trusted entry written as an IPv6
 network is still matched against the address as it arrived, so `::/0` and
 prefixes wider than the mapped range cover a mapped peer too. The kernel
-`Response`'s framing headers (`content-length`,
-`transfer-encoding`, `connection`, `keep-alive`, `upgrade`) are dropped
-so hyper derives them from the body it serves, with one exception: a
-`Body::Stream` is the body hyper cannot size itself, so its
-`content-length` reaches the wire when exactly one header carries one
-well-formed value (ASCII digits a `u64` holds) - the edge also reports it
-as the body's exact size, which is what frames the response by length
-(chunked otherwise, and what makes a `HEAD` of the stream carry the header
-with no body) and puts the declared number in the `http.request` line's
-`bytes`. The stream must then produce exactly that many bytes: shorter, and
-hyper aborts the connection at end-of-body without reusing it (the client
-loses that answer, never the next one); longer, and the bytes past the
-promise are cut and the connection stays usable. A malformed or duplicated
-value is dropped like the rest of the framing and logged as
-`http.content_length_invalid`, so a bad declaration costs the size hint,
-never the response. Limits: a configurable
+`Response`'s framing headers (`content-length`, `transfer-encoding`,
+`connection`, `keep-alive`, `proxy-connection`, `te`, `upgrade`) are dropped
+so hyper derives them from the body it serves, with two exceptions (never on
+1xx, 204 or 304): a `Body::Stream` (hyper cannot size a stream itself) and a
+`HEAD` 200 or 206 with `Body::Empty` (so metadata probes report size without
+opening a stream). In both cases, when exactly one header carries one
+well-formed length (ASCII digits a `u64` holds), the edge puts the canonical
+decimal value on the wire; for a live `Body::Stream` the edge also enforces
+that exact count on both HTTP/1.1 and HTTP/2 and reports it in the
+`http.request` line's `bytes`. A `HEAD` reply never carries body frames on
+HTTP/1.1 or HTTP/2. A stream shorter than declared aborts the connection or
+resets the HTTP/2 stream; a longer stream is cut at the declared length. A
+malformed or duplicated value is dropped like the rest of the framing and
+logged as `http.content_length_invalid`, so a bad declaration costs the size
+hint, never the response. Limits: a configurable
 header-read timeout (10 s by default) that also bounds protocol
 detection - a connection silent through its first bytes is closed within
 it and releases its slot - and detection parks between peeks of an
@@ -163,9 +162,9 @@ no request, only to a peer address.
   failed after its head was sent; field `code` (the producing failure's
   code).
 - `http.content_length_invalid` (`CONTENT_LENGTH_INVALID`, warn): a
-  streamed response carried a `content-length` the edge cannot trust - a
-  malformed value, or more than one - so it was dropped and hyper framed the
-  body chunked instead; field `value` (what arrived, clipped).
+  streamed response or `HEAD` 200/206 empty response carried a
+  `content-length` the edge cannot trust - a malformed value, or more than
+  one - so it was dropped; field `value` (what arrived, clipped).
 - `http.connections_full` (`CONNECTIONS_FULL`, warn): a peer already holds
   `max_connections_per_client` live connections and its new one was closed
   at once; fields `peer` (the address) and `limit` (the cap it crossed).
