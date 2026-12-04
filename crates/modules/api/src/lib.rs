@@ -1,0 +1,194 @@
+//! Thin, removable native HTTP/JSON API module serving `/api/v1/...`.
+
+#![warn(missing_docs)]
+
+mod activity;
+mod art;
+mod browse;
+mod config;
+pub mod failures;
+mod folders;
+pub mod log_events;
+mod playlists;
+mod profile;
+mod stream;
+mod support;
+mod sync;
+mod system;
+
+use crate::config::Settings;
+use crate::support::{ApiModule, ApiState, state};
+use std::sync::Arc;
+use timbre_edge_api::{LISTEN, auth};
+use timbre_kernel::http::Method;
+use timbre_kernel::route::RouteHandler;
+use timbre_kernel::signals::Started;
+use timbre_kernel::{Ctx, Fallible, Guard, Registry, log};
+
+fn guard() -> Guard {
+    Guard::Requires {
+        permission: LISTEN,
+        extract: auth::extract_credential,
+        deny: auth::deny,
+        form_credentials: false,
+    }
+}
+
+fn configure(ctx: &Ctx) -> Fallible {
+    let holder = state(ctx)?;
+    let loaded = Settings::load(ctx)?;
+    let _ = holder.module().settings.set(loaded);
+    Ok(())
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    clippy::unnecessary_wraps,
+    reason = "signature is Handler<Started>"
+)]
+fn on_started(ctx: &Ctx, _: &Started) -> Fallible {
+    let cfg = support::settings(ctx);
+    log!(
+        ctx,
+        info,
+        log_events::STARTED,
+        max_cover_art_size = cfg.max_cover_art_size
+    );
+    Ok(())
+}
+
+/// Authenticated `/api/v1` routes.
+const AUTHED_ROUTES: &[(Method, &str, RouteHandler)] = &[
+    // Auth.
+    (Method::Get, "/api/v1/auth/me", system::me),
+    (Method::Post, "/api/v1/auth/logout", system::logout),
+    // Delta sync.
+    (Method::Get, "/api/v1/sync", sync::sync),
+    // Browsing, search & scan.
+    (Method::Get, "/api/v1/albums", browse::albums),
+    (Method::Get, "/api/v1/albums/{id}", browse::album),
+    (Method::Get, "/api/v1/artists", browse::artists),
+    (Method::Get, "/api/v1/artists/{id}", browse::artist),
+    (
+        Method::Get,
+        "/api/v1/artists/{id}/tracks",
+        browse::artist_tracks,
+    ),
+    (Method::Get, "/api/v1/tracks/{id}", browse::track),
+    (
+        Method::Get,
+        "/api/v1/tracks/{id}/lyrics",
+        browse::track_lyrics,
+    ),
+    (Method::Get, "/api/v1/genres", browse::genres),
+    (Method::Get, "/api/v1/search", browse::search),
+    (Method::Get, "/api/v1/folders", folders::roots),
+    (Method::Get, "/api/v1/folders/{id}", folders::folder),
+    (Method::Get, "/api/v1/library/scan", system::scan_status),
+    (Method::Post, "/api/v1/library/scan", system::start_scan),
+    // Artwork.
+    (Method::Get, "/api/v1/artwork/{id}", art::artwork),
+    (Method::Head, "/api/v1/artwork/{id}", art::artwork),
+    // Streaming & transcoding.
+    (Method::Get, "/api/v1/stream/{id}", stream::direct),
+    (Method::Head, "/api/v1/stream/{id}", stream::direct),
+    (
+        Method::Post,
+        "/api/v1/stream/{id}/decision",
+        stream::decision,
+    ),
+    (
+        Method::Get,
+        "/api/v1/stream/{id}/transcode",
+        stream::transcode,
+    ),
+    (
+        Method::Head,
+        "/api/v1/stream/{id}/transcode",
+        stream::transcode,
+    ),
+    // Activity, play queue & bookmarks.
+    (
+        Method::Post,
+        "/api/v1/activity/now-playing",
+        activity::now_playing,
+    ),
+    (
+        Method::Post,
+        "/api/v1/activity/scrobble",
+        activity::scrobble,
+    ),
+    (
+        Method::Put,
+        "/api/v1/favorites/{kind}/{id}",
+        activity::add_favorite,
+    ),
+    (
+        Method::Delete,
+        "/api/v1/favorites/{kind}/{id}",
+        activity::remove_favorite,
+    ),
+    (
+        Method::Put,
+        "/api/v1/ratings/{kind}/{id}",
+        activity::set_rating,
+    ),
+    (
+        Method::Delete,
+        "/api/v1/ratings/{kind}/{id}",
+        activity::delete_rating,
+    ),
+    (Method::Get, "/api/v1/play-queue", activity::get_play_queue),
+    (Method::Put, "/api/v1/play-queue", activity::save_play_queue),
+    (
+        Method::Delete,
+        "/api/v1/play-queue",
+        activity::delete_play_queue,
+    ),
+    (Method::Get, "/api/v1/bookmarks", activity::list_bookmarks),
+    (
+        Method::Put,
+        "/api/v1/bookmarks/{track_id}",
+        activity::save_bookmark,
+    ),
+    (
+        Method::Delete,
+        "/api/v1/bookmarks/{track_id}",
+        activity::delete_bookmark,
+    ),
+    // Playlists.
+    (Method::Get, "/api/v1/playlists", playlists::list),
+    (Method::Post, "/api/v1/playlists", playlists::create),
+    (Method::Get, "/api/v1/playlists/{id}", playlists::get),
+    (Method::Patch, "/api/v1/playlists/{id}", playlists::update),
+    (Method::Delete, "/api/v1/playlists/{id}", playlists::delete),
+];
+
+/// Register `/api/v1` routes, the `api.listen` permission, `[api]` config
+/// validation, and startup logging.
+///
+/// # Errors
+/// Returns a registration failure if a route, port, or permission conflicts.
+pub fn register(registry: &mut Registry) -> Fallible {
+    let module = Arc::new(ApiModule::default());
+    registry.config_check(configure);
+    registry.provide::<dyn ApiState>(module)?;
+    if !registry.has_permission(LISTEN) {
+        registry.permission(LISTEN, "Access the native Timbre HTTP API")?;
+    }
+    registry.on::<Started>(on_started);
+
+    registry.route(
+        Method::Get,
+        "/api/v1/capabilities",
+        Guard::Public,
+        system::capabilities,
+    )?;
+
+    let g = guard();
+    for &(method, pattern, handler) in AUTHED_ROUTES {
+        registry.route(method, pattern, g, handler)?;
+    }
+
+    Ok(())
+}

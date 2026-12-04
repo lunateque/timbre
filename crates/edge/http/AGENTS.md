@@ -10,20 +10,24 @@ preface read; `http/1.1` / none -> HTTP/1.1 only), exclusively own the
 `Strict-Transport-Security` header (stripping any module-supplied value and
 emitting the transport's policy only when enabled), turn each request into the
 kernel's
-`Request` (percent-decoded, RFC 3986 dot-normalized path, merged form
-fields, the client address resolved through `trusted_proxies`, a request
-id for log correlation only), routes it, runs the route's `Guard` through
-`Kernel::guarded` under `ctx.with_request` before the handler may run,
-streams the `Response` back and logs every request. The route is looked up
-before a single body byte is buffered: 404/405 answers never read the
-body, and a `Guard::Requires` route whose credential rides the headers
-runs its check first too - a denied request is refused without the body
-being held in memory, so a bogus credential pointed at a large body costs
-the server nothing beyond the socket drain hyper does after the answer.
-The exceptions: a `application/x-www-form-urlencoded` POST (its credential
-may travel in the body, so the body is read and merged first, under the
-same `max_body_bytes`/`body_read_timeout` limits) and public routes (no
-check worth running ahead of the body). The guard check itself is bounded
+`Request` (path split on raw `/` before segment percent-decoding, rejecting
+encoded `/` or NUL with 400 and RFC 3986 dot-normalizing segments, multi-segment
+route parameters validated against dot segments, merged form fields where
+permitted by the route's guard, the client address resolved through
+`trusted_proxies`, `from_trusted_proxy` set when `peer` matches
+`trusted_proxies`, a request id for log correlation only), routes it, runs the
+route's `Guard` through `Kernel::guarded` under `ctx.with_request` before the
+handler may run, streams the `Response` back and logs every request. The route
+is looked up before a single body byte is buffered: 404/405 answers never read
+the body, and a `Guard::Requires` route with `form_credentials: false` (or any
+non-form request) runs its check first too - a denied request is refused without
+the body being held in memory, so a bogus or missing credential pointed at a
+large body costs the server nothing beyond the socket drain hyper does after the
+answer. The exceptions: a `application/x-www-form-urlencoded` POST on a route
+declaring `Guard::Requires { form_credentials: true, .. }` (its credential may
+travel in the body, so the body is read and merged first, under the same
+`max_body_bytes`/`body_read_timeout` limits) and public routes (no check worth
+running ahead of the body). The guard check itself is bounded
 by `guard_timeout`: an unanswered check answers 504, logs
 `http.guard_timeout` with the code, and drops the check's late outcome;
 the handler never runs. A

@@ -198,10 +198,16 @@ impl FullStack {
         headers: &[(&str, &str)],
         body: Vec<u8>,
     ) -> Response {
+        let matched = match self.kernel.find_route(method, path) {
+            RouteMatch::Found(matched) => Some(matched),
+            _ => None,
+        }
+        .unwrap();
         let req = Request {
             method,
             path: path.to_owned(),
-            param: None,
+            param: matched.param().map(str::to_owned),
+            params: matched.params().to_vec(),
             query: query
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -212,17 +218,13 @@ impl FullStack {
                 .collect(),
             peer: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4533),
             client: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            from_trusted_proxy: false,
             body: if body.is_empty() {
                 Body::Empty
             } else {
                 Body::Bytes(body)
             },
         };
-        let matched = match self.kernel.find_route(method, path) {
-            RouteMatch::Found(matched) => Some(matched),
-            _ => None,
-        }
-        .unwrap();
         match block_on(self.kernel.guarded(Ctx::root(&self.kernel), &matched, &req)) {
             Ok(auth) => block_on(auth.run(req)).unwrap(),
             Err(denied) => denied,

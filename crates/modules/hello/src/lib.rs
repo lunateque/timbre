@@ -33,6 +33,7 @@ pub fn register(registry: &mut Registry) -> Fallible {
             permission: GREET,
             extract: extract_bearer,
             deny: deny_plain,
+            form_credentials: false,
         },
         me_route,
     )?;

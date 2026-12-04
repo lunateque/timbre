@@ -277,6 +277,7 @@ pub(crate) fn dispatch_raw(
         method,
         path: path.to_owned(),
         param: None,
+        params: Vec::new(),
         query: query
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -284,6 +285,7 @@ pub(crate) fn dispatch_raw(
         headers: Vec::new(),
         peer: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4533),
         client: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        from_trusted_proxy: false,
         body: if body.is_empty() {
             Body::Empty
         } else {

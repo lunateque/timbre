@@ -286,6 +286,31 @@ fn a_form_credential_authenticates_from_the_body() {
     server.stop();
 }
 
+/// A guarded route with `form_credentials: false` refuses an unauthenticated
+/// `application/x-www-form-urlencoded` POST before reading the body, even when
+/// the body exceeds `max_body_bytes`.
+#[test]
+fn a_header_only_route_refuses_oversized_form_post_before_reading_the_body() {
+    let server = TestServer::start(|config| config.max_body_bytes = 64);
+    let big = format!("user=alice&key=good-secret&pad={}", "x".repeat(120));
+    let denied = server.roundtrip(&request_with(
+        "POST",
+        "/guarded",
+        &[
+            "content-type: application/x-www-form-urlencoded".to_owned(),
+            format!("content-length: {}", big.len()),
+        ],
+        &big,
+    ));
+    assert!(
+        denied.starts_with("HTTP/1.1 401"),
+        "guard denial must preempt body buffering: {denied}"
+    );
+    assert_eq!(support::body_of(&denied), "deny:missing");
+    assert_eq!(server.guarded_calls(), 0);
+    server.stop();
+}
+
 /// A guard check that outlives `guard_timeout` is answered 504 and logged
 /// with `http.guard_timeout`; the provider's late verdict is dropped and
 /// the handler never runs.

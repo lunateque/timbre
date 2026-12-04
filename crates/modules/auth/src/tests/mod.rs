@@ -95,6 +95,7 @@ fn other_module(registry: &mut Registry) -> Fallible {
                     })
             },
             deny: |_, _, _: Denial| Response::new(401),
+            form_credentials: false,
         },
         |ctx, _| {
             if let Some(slot) = ctx.resource::<CapturedCtx>() {
@@ -224,10 +225,12 @@ impl Fixture {
             method: Method::Get,
             path: "/_test/principal".to_owned(),
             param: None,
+            params: Vec::new(),
             query: Vec::new(),
             headers: vec![("x-api-key".to_owned(), secret.expose().as_bytes().to_vec())],
             peer: std::net::SocketAddr::new(CLIENT, 44321),
             client: CLIENT,
+            from_trusted_proxy: false,
             body: Body::Empty,
         };
         let RouteMatch::Found(matched) = self

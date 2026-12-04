@@ -120,42 +120,38 @@ async fn process(
         return fail(status, peer.ip(), log_target(&path, &query));
     }
     let headers = adapter::header_pairs(&parts.headers);
+    let from_trusted_proxy = limits.trusted.iter().any(|proxy| proxy.contains(peer.ip()));
     let forwarded = forwarded_for(&headers);
     let client = client_address(peer.ip(), forwarded.as_deref(), &limits.trusted);
-    // Routing comes before a single body byte is buffered: a path nobody
-    // owns, or a method that path does not take, is refused without the
-    // body ever being read.
+    // Routing precedes body buffering so 404/405 never reads the body.
     let matched = match request_ctx.kernel().find_route(kernel_method, &path) {
         RouteMatch::Found(matched) => matched,
         RouteMatch::MethodNotAllowed => return fail(405, client, log_target(&path, &query)),
         RouteMatch::NotFound => return fail(404, client, log_target(&path, &query)),
     };
-    // A `{name}` capture is never a dot segment: normalization consumed
-    // those, and the local check keeps that guarantee from depending on it.
+    // No `{name}` capture may be a dot segment.
     if matched
-        .param()
-        .is_some_and(|value| !adapter::param_usable(value))
+        .params()
+        .iter()
+        .any(|(_, value)| !adapter::param_usable(value))
     {
         return fail(400, client, log_target(&path, &query));
     }
     let content_type = adapter::header_bytes(&headers, "content-type");
-    let is_form = adapter::is_form_post(&method, content_type.as_deref());
-    // A guarded non-form route runs its check before the body is buffered:
-    // the credential rides the headers, and an outsider probing a bogus
-    // credential must not pin server memory by pointing a large body at an
-    // endpoint that will refuse it anyway. A form POST is the exception -
-    // its credential may travel in the body, so the body is read and
-    // merged first - and a public route has no check worth running ahead
-    // of the body at all.
+    let is_form = adapter::is_form_for_guard(&method, content_type.as_deref(), matched.guard());
+    // Guarded routes without form credentials authenticate before buffering
+    // the body so an unauthenticated request cannot pin server memory.
     let guard_before_body = matches!(matched.guard(), Guard::Requires { .. }) && !is_form;
     let mut request = Request {
         method: kernel_method,
         path,
         param: matched.param().map(str::to_owned),
+        params: matched.params().to_vec(),
         query,
         headers,
         peer,
         client,
+        from_trusted_proxy,
         body: Body::Empty,
     };
     if !guard_before_body

@@ -138,6 +138,7 @@ pub(super) fn dispatch(
         method,
         path: path.to_owned(),
         param: matched.param().map(str::to_owned),
+        params: matched.params().to_vec(),
         query: query
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -145,6 +146,7 @@ pub(super) fn dispatch(
         headers: Vec::new(),
         peer: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4533),
         client: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        from_trusted_proxy: false,
         body: Body::Empty,
     };
     let ctx = Ctx::root(kernel);

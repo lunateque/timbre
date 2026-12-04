@@ -131,6 +131,7 @@ fn route_guard(permission: Permission) -> Guard {
         permission,
         extract,
         deny,
+        form_credentials: false,
     }
 }
 
@@ -259,6 +260,7 @@ fn request(query: &[(&str, &str)]) -> Request {
         method: Method::Get,
         path: "/me".to_owned(),
         param: None,
+        params: Vec::new(),
         query: query
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
@@ -266,6 +268,7 @@ fn request(query: &[(&str, &str)]) -> Request {
         headers: Vec::new(),
         peer: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4533),
         client: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        from_trusted_proxy: false,
         body: Body::Empty,
     }
 }
@@ -312,10 +315,12 @@ fn ran(authorized: crate::Authorized, req: &Request) -> String {
         method: req.method,
         path: req.path.clone(),
         param: req.param.clone(),
+        params: req.params.clone(),
         query: req.query.clone(),
         headers: req.headers.clone(),
         peer: req.peer,
         client: req.client,
+        from_trusted_proxy: req.from_trusted_proxy,
         body: Body::Empty,
     };
     let response = block_on(authorized.run(owned)).expect("the harness handler answers");

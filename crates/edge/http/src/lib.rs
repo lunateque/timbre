@@ -54,7 +54,7 @@ pub use transport::{
 };
 
 /// The header names whose values never belong in a log (`authorization`,
-/// `cookie`, `proxy-authorization`, `x-api-key`, `set-cookie`) and the check
-/// against them: the edge itself logs no header value at all, and everything
-/// that later adds one starts from this contract.
+/// `cookie`, `proxy-authorization`, `x-api-key`, `x-timbre-key`, `set-cookie`)
+/// and the check against them: the edge itself logs no header value at all, and
+/// everything that later adds one starts from this contract.
 pub use params::{SECRET_HEADER_NAMES, is_secret_header};

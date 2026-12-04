@@ -96,6 +96,10 @@ pub enum Guard {
         extract: fn(&Request) -> Extraction,
         /// Renders the protocol's own answer to a denial.
         deny: fn(&Ctx, &Request, Denial) -> Response,
+        /// Whether `application/x-www-form-urlencoded` POST bodies may carry
+        /// credentials and should be buffered and merged into `query` before
+        /// this guard runs. Header-only protocols set this to `false`.
+        form_credentials: bool,
     },
 }
 
@@ -119,13 +123,18 @@ impl Kernel {
         request: &Request,
     ) -> Result<Authorized, Response> {
         let handler = matched.handler();
+        let client = request.client.to_canonical();
         let Guard::Requires {
             permission,
             extract,
             deny,
+            ..
         } = matched.guard()
         else {
-            return Ok(Authorized { ctx, handler });
+            return Ok(Authorized {
+                ctx: ctx.with_client(client),
+                handler,
+            });
         };
         let credential = match extract(request) {
             Extraction::None => return Err(deny(&ctx, request, Denial::Missing)),
@@ -135,11 +144,13 @@ impl Kernel {
         // The kind is read before `credential` moves into `authenticate`, so
         // an unsupported answer can name what the client offered.
         let kind = credential.kind();
-        match ctx.authenticate(credential, request.client).await {
+        match ctx.authenticate(credential, client).await {
             AuthOutcome::Recognized(identity) => {
                 if identity.permissions.contains(&permission) {
                     Ok(Authorized {
-                        ctx: ctx.with_principal(Principal::from_identity(&identity)),
+                        ctx: ctx
+                            .with_client(client)
+                            .with_principal(Principal::from_identity(&identity)),
                         handler,
                     })
                 } else {
@@ -147,7 +158,7 @@ impl Kernel {
                     // audit event, not just a wire answer: the protocol's
                     // `deny` says what the client hears, the line and the
                     // signal say what happened.
-                    ctx.report_forbidden(request.client, &identity.user, permission);
+                    ctx.report_forbidden(client, &identity.user, permission);
                     Err(deny(&ctx, request, Denial::Forbidden(permission)))
                 }
             }

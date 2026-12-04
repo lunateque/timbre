@@ -212,6 +212,7 @@ mod tests {
             method: Method::Get,
             path: "/rest/ping".to_owned(),
             param: None,
+            params: Vec::new(),
             query: query
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -219,6 +220,7 @@ mod tests {
             headers: Vec::new(),
             peer: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4533),
             client: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            from_trusted_proxy: false,
             body: Body::Empty,
         }
     }

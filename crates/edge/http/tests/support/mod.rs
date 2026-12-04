@@ -26,7 +26,8 @@ use timbre_kernel::{
 
 use handlers::{
     bad_declared_stream, broken_stream, declared_stream, double_declared_stream, echo, echo_query,
-    endless_stream, long_stream, param, short_stream, slow, slow_stream, stream, wrong_length,
+    endless_stream, long_stream, param, params_and_proxy, short_stream, slow, slow_stream, stream,
+    wrong_length,
 };
 
 /// A running `serve`, its bound address and the log it has written.
@@ -106,6 +107,8 @@ fn routes(counter: Arc<guard::SharedCounter>) -> Registry {
         (Method::Get, "/wrong-length", wrong_length),
         (Method::Get, "/rest/{method}", param),
         (Method::Post, "/rest/{method}", param),
+        (Method::Get, "/items/{kind}/{id}", params_and_proxy),
+        (Method::Get, "/proxy-check", params_and_proxy),
     ] {
         registry
             .route(method, pattern, Guard::Public, handler)
@@ -121,6 +124,14 @@ fn routes(counter: Arc<guard::SharedCounter>) -> Registry {
             guard::guarded_echo,
         )
         .expect("the read route");
+    registry
+        .route(
+            Method::Post,
+            "/guarded",
+            guard::read_guard(),
+            guard::guarded_echo,
+        )
+        .expect("the guarded post route");
     registry
         .route(
             Method::Get,

@@ -34,10 +34,12 @@ fn request(method: Method, path: &str) -> Request {
         method,
         path: path.to_owned(),
         param: None,
+        params: Vec::new(),
         query: Vec::new(),
         headers: Vec::new(),
         peer: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4533),
         client: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        from_trusted_proxy: false,
         body: Body::Empty,
     }
 }

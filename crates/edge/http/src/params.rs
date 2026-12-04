@@ -46,6 +46,7 @@ pub const SECRET_HEADER_NAMES: &[&str] = &[
     "cookie",
     "proxy-authorization",
     "x-api-key",
+    "x-timbre-key",
     "set-cookie",
 ];
 
@@ -282,6 +283,7 @@ mod tests {
         assert!(is_secret_header("cookie"));
         assert!(is_secret_header("proxy-authorization"));
         assert!(is_secret_header("x-api-key"));
+        assert!(is_secret_header("x-timbre-key"));
         assert!(is_secret_header("set-cookie"));
         assert!(!is_secret_header("content-type"));
         assert!(is_secret_key("transcodeParams"));

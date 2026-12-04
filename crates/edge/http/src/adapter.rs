@@ -5,8 +5,8 @@ use crate::failures::HttpFailure;
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use percent_encoding::percent_decode_str;
-use timbre_kernel::Failure;
 use timbre_kernel::http::Method;
+use timbre_kernel::{Failure, Guard};
 
 /// The method behind `text`, or `None` for methods the kernel has no shape
 /// for (they are answered 405 before routing).
@@ -26,27 +26,22 @@ pub(crate) fn to_method(text: &str) -> Option<Method> {
 
 /// The decoded, dot-normalized path and the parsed query of a request-target.
 ///
-/// The path is normalized per RFC 3986 `remove_dot_segments` and empty
-/// segments are collapsed, so routing sees one spelling per resource
-/// (`/a//b/../c`, `/a/c` and `/a/b/./../c` all arrive as `/a/c`). A path
-/// whose `..` climb goes above the root is refused: it names no resource.
+/// The raw path is split on unencoded `'/'` first so percent-encoded slashes
+/// (`%2F`/`%2f`) can never act as segment delimiters. Each segment is then
+/// percent-decoded as UTF-8 (rejecting any decoded `'/'` or NUL byte), and
+/// normalized per RFC 3986 `remove_dot_segments` with empty segments collapsed.
+/// A path whose `..` climb goes above the root is refused.
 ///
 /// # Errors
 ///
-/// `400` when the path holds a broken percent-escape, does not decode to
-/// UTF-8, does not start with `/`, or climbs above the root.
+/// `400` when the path does not start with `/`, holds invalid UTF-8 escapes,
+/// decodes a segment containing `/` or NUL, or climbs above the root.
 pub(crate) fn path_and_query(target: &str) -> Result<(String, Vec<(String, String)>), u16> {
     let (raw_path, raw_query) = match target.split_once('?') {
         Some((path, query)) => (path, Some(query)),
         None => (target, None),
     };
-    let decoded = percent_decode_str(raw_path)
-        .decode_utf8()
-        .map_err(|_| 400u16)?;
-    if decoded.contains('\0') || !decoded.starts_with('/') {
-        return Err(400);
-    }
-    let path = normalize_path(&decoded).ok_or(400u16)?;
+    let path = normalize_raw_path(raw_path).ok_or(400u16)?;
     let query = raw_query.map_or_else(Vec::new, |raw| {
         form_urlencoded::parse(raw.as_bytes())
             .into_owned()
@@ -55,24 +50,32 @@ pub(crate) fn path_and_query(target: &str) -> Result<(String, Vec<(String, Strin
     Ok((path, query))
 }
 
-/// RFC 3986 `remove_dot_segments` with empty interior segments collapsed:
-/// `.` and `..` are whole segments only, never parts of a name (`a.b` and
-/// `...` stay as they are). `None` when the climb leaves the root.
-fn normalize_path(path: &str) -> Option<String> {
-    let mut kept: Vec<&str> = Vec::new();
-    for segment in path.split('/') {
-        match segment {
+/// Split on unencoded `'/'`, percent-decode each segment as UTF-8, refuse
+/// decoded `'/'` or NUL bytes, and run RFC 3986 `remove_dot_segments` with
+/// empty interior segments collapsed. `None` when the path is invalid or
+/// climbs above the root.
+fn normalize_raw_path(raw_path: &str) -> Option<String> {
+    if !raw_path.starts_with('/') {
+        return None;
+    }
+    let mut kept: Vec<std::borrow::Cow<'_, str>> = Vec::new();
+    for raw_segment in raw_path.split('/') {
+        let decoded = percent_decode_str(raw_segment).decode_utf8().ok()?;
+        if decoded.contains('/') || decoded.contains('\0') {
+            return None;
+        }
+        match decoded.as_ref() {
             "" | "." => {}
             ".." => {
                 kept.pop()?;
             }
-            other => kept.push(other),
+            _ => kept.push(decoded),
         }
     }
-    let mut out = String::with_capacity(path.len());
+    let mut out = String::with_capacity(raw_path.len().max(1));
     for segment in kept {
         out.push('/');
-        out.push_str(segment);
+        out.push_str(&segment);
     }
     if out.is_empty() {
         out.push('/');
@@ -87,6 +90,22 @@ fn normalize_path(path: &str) -> Option<String> {
 #[must_use]
 pub(crate) fn param_usable(param: &str) -> bool {
     param != "." && param != ".."
+}
+
+/// Whether this request's body should be read and merged into `query` as a
+/// form POST for the matched route's guard. Routes with
+/// `form_credentials: false` never buffer or merge form bodies pre-auth.
+#[must_use]
+pub(crate) fn is_form_for_guard(method: &str, content_type: Option<&[u8]>, guard: Guard) -> bool {
+    let allows_form = matches!(
+        guard,
+        Guard::Public
+            | Guard::Requires {
+                form_credentials: true,
+                ..
+            }
+    );
+    allows_form && is_form_post(method, content_type)
 }
 
 /// Whether this is a form POST whose body must be merged into the query.
@@ -354,5 +373,23 @@ mod tests {
             .join(", ");
         assert_eq!(joined, "1.1.1.1, 2.2.2.2");
         assert_eq!(header_values(&headers, "missing").count(), 0);
+    }
+
+    #[test]
+    fn encoded_slashes_and_nuls_in_path_segments_are_400() {
+        for target in [
+            "/api/v1/bookmarks/x%2F..%2F..%2Fplaylists%2F1",
+            "/api/v1/library%2Fscan",
+            "/api/v1/library%2fscan",
+            "/%2F",
+            "%2Fapi/v1/system/ping",
+            "/api/v1/tracks/a%00b",
+        ] {
+            assert_eq!(
+                path_and_query(target).err(),
+                Some(400),
+                "{target} must be rejected"
+            );
+        }
     }
 }

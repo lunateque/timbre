@@ -267,6 +267,7 @@ impl Catalog for Library {
             .principal()
             .is_some_and(|actor| actor.has(crate::SCAN_PERMISSION))
         {
+            ctx.deny_permission(crate::SCAN_PERMISSION);
             return Err(LibraryFailure::Forbidden.boxed());
         }
         scan::start(ctx, self, full)

@@ -83,10 +83,11 @@ impl Ctx {
         }
     }
 
-    /// A copy of this context attributed to `client`; only
-    /// [`Ctx::authenticate`] builds one, so a provider learns the address of
-    /// the attempt it is checking without the credential having to carry it.
-    fn with_client(&self, client: IpAddr) -> Ctx {
+    /// A copy of this context attributed to `client`. Both
+    /// [`Ctx::authenticate`] and [`Kernel::guarded`](crate::Kernel::guarded)
+    /// set it so providers and secondary permission checks attribute work to
+    /// the resolved client address.
+    pub(crate) fn with_client(&self, client: IpAddr) -> Ctx {
         Ctx {
             client: Some(client),
             ..self.clone()
@@ -110,9 +111,8 @@ impl Ctx {
         self.cli
     }
 
-    /// The address the credential check running on this context is
-    /// attributed to; `None` outside a check. A credential provider uses it
-    /// to record where a secret was last presented from.
+    /// The client address attributed to this context during authentication or
+    /// guarded request execution; `None` for background or CLI work.
     pub fn client(&self) -> Option<IpAddr> {
         self.client
     }
@@ -213,6 +213,19 @@ impl Ctx {
                 None => Err(Box::new(KernelFailure::BlockingPanicked) as Box<dyn Failure>),
             }
         })
+    }
+
+    /// Record a secondary permission denial from a port or handler after the
+    /// route guard already authenticated the caller: writes
+    /// `kernel.access_denied` unconditionally and publishes [`AccessDenied`].
+    /// Does nothing when the context carries no authenticated principal.
+    pub fn deny_permission(&self, permission: Permission) {
+        if let Some(principal) = self.principal() {
+            let client = self
+                .client
+                .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
+            self.report_forbidden(client, principal.user(), permission);
+        }
     }
 
     /// The audit line of a forbidden request: a recognized identity that did

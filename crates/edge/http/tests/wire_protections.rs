@@ -96,30 +96,26 @@ fn a_nul_byte_in_the_path_is_400() {
     server.stop();
 }
 
-/// An encoded slash: this edge percent-decodes the path once, before
-/// splitting it into segments, so `%2F` is a `/` for routing and cannot
-/// hide a segment boundary from a `{name}` capture. `/rest/a%2Fb` names the
-/// two-segment path `/rest/a/b`, which no route owns: 404, and the capture
-/// never sees `a/b` (nor `a%2Fb`). The behavior is pinned whatever it is, so
-/// a change in the decode-then-split order shows up here.
+/// An encoded slash: this edge splits on unencoded `/` BEFORE percent-decoding
+/// each segment, and refuses (`400`) any segment whose decoded text contains
+/// `/`. `%2F`/`%2f` can never act as a segment delimiter to traverse routes or
+/// bypass reverse-proxy path ACLs, while double-encoded `%252F` decodes once
+/// to the literal text `%2F`.
 #[test]
-fn an_encoded_slash_decodes_before_routing() {
+fn an_encoded_slash_in_a_path_segment_is_400() {
     let server = TestServer::start(|_| {});
-    // `/rest/a%2Fb` -> `/rest/a/b`: one segment short of the capture route.
-    assert!(
-        server
-            .status_line(&request_with("GET", "/rest/a%2Fb", &[], ""))
-            .starts_with("HTTP/1.1 404"),
-        "the decoded slash splits the path before routing"
-    );
-    // `/%2Fecho` -> `//echo`, which collapses to `/echo` and is served: the
-    // slash was decoded to structure, not kept as segment text.
-    assert!(
-        server
-            .status_line(&request_with("GET", "/%2Fecho", &[], ""))
-            .starts_with("HTTP/1.1 200"),
-        "a decoded slash becomes a real separator"
-    );
+    for target in [
+        "/rest/a%2Fb",
+        "/rest/a%2fb",
+        "/%2Fecho",
+        "/items/x%2F..%2F..%2Fecho",
+    ] {
+        let answer = server.status_line(&request_with("GET", target, &[], ""));
+        assert!(
+            answer.starts_with("HTTP/1.1 400"),
+            "{target} contains an encoded slash and must be 400: {answer}"
+        );
+    }
     // A capture keeps everything else intact: `%252F` decodes once to the
     // literal text `%2F` (double encoding stays one safe layer deep).
     assert_eq!(

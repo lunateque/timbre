@@ -208,10 +208,10 @@ impl Registry {
         self.ports.insert(implementation)
     }
 
-    /// Bind `handler` to `method` on `pattern`: literal segments and one
-    /// optional trailing `{name}` capture. `guard` is mandatory: the kernel
-    /// authenticates and checks it before the handler runs, so a route that
-    /// declares no access rule cannot exist.
+    /// Bind `handler` to `method` on `pattern`: literal segments and `{name}`
+    /// captures at any position, with no duplicate capture names in a pattern.
+    /// `guard` is mandatory: the kernel authenticates and checks it before the
+    /// handler runs, so a route that declares no access rule cannot exist.
     ///
     /// # Errors
     ///

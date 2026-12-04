@@ -7,6 +7,7 @@ use timbre_kernel::{Fallible, Registry};
 #[cfg_attr(
     not(any(
         feature = "activity",
+        feature = "api",
         feature = "audit",
         feature = "auth",
         feature = "auth_guard",
@@ -27,6 +28,8 @@ pub(crate) fn registry() -> Fallible<Registry> {
     let registry = Registry::new();
     #[cfg(feature = "activity")]
     let registry = registry.module("activity", timbre_activity::register)?;
+    #[cfg(feature = "api")]
+    let registry = registry.module("api", timbre_api::register)?;
     #[cfg(feature = "audit")]
     let registry = registry.module("audit", timbre_audit::register)?;
     #[cfg(feature = "auth")]

@@ -27,6 +27,7 @@ const fn legacy_guard() -> Guard {
         permission: LISTEN,
         extract: auth::extract_credential,
         deny: auth::deny,
+        form_credentials: true,
     }
 }
 

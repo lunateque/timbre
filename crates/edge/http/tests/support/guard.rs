@@ -184,6 +184,7 @@ pub(crate) fn form_guard() -> timbre_kernel::Guard {
         permission: READ,
         extract: extract_form,
         deny,
+        form_credentials: true,
     }
 }
 
@@ -192,5 +193,6 @@ fn requires(permission: Permission) -> timbre_kernel::Guard {
         permission,
         extract,
         deny,
+        form_credentials: false,
     }
 }

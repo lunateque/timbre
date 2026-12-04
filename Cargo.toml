@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kernel", "crates/timbre", "crates/modules/activity", "crates/modules/audit", "crates/modules/auth", "crates/modules/auth_guard", "crates/modules/folders", "crates/modules/hello", "crates/modules/library", "crates/modules/playlists", "crates/modules/stream", "crates/modules/subsonic", "crates/modules/subsonic_legacy", "crates/edge/byteserve", "crates/edge/codec", "crates/edge/runtime", "crates/edge/http", "crates/edge/sqlite", "crates/edge/config", "crates/edge/crypto", "crates/edge/subsonic", "crates/edge/tags", "crates/edge/image", "crates/edge/fswatch", "crates/edge/text", "crates/edge/tls", "xtask"]
+members = ["crates/kernel", "crates/timbre", "crates/modules/activity", "crates/modules/api", "crates/modules/audit", "crates/modules/auth", "crates/modules/auth_guard", "crates/modules/folders", "crates/modules/hello", "crates/modules/library", "crates/modules/playlists", "crates/modules/stream", "crates/modules/subsonic", "crates/modules/subsonic_legacy", "crates/edge/api", "crates/edge/byteserve", "crates/edge/codec", "crates/edge/runtime", "crates/edge/http", "crates/edge/sqlite", "crates/edge/config", "crates/edge/crypto", "crates/edge/subsonic", "crates/edge/tags", "crates/edge/image", "crates/edge/fswatch", "crates/edge/text", "crates/edge/tls", "xtask"]
 # `fuzz/` is its own workspace (own `[workspace]` and lockfile): nightly and
 # clang live there and the stable gate must not resolve or build it.
 exclude = ["fuzz"]
@@ -48,6 +48,7 @@ sha2 = "=0.11.1"
 socket2 = { version = "0.6.5", features = ["all"] }
 subtle = "=2.6.1"
 symphonia = { version = "=0.6.1", default-features = false, features = ["opt-simd", "aac", "adpcm", "alac", "flac", "mp1", "mp2", "mp3", "pcm", "vorbis", "aiff", "caf", "isomp4", "mkv", "ogg", "wav", "all-meta"] }
+timbre-edge-api = { path = "crates/edge/api" }
 timbre-edge-byteserve = { path = "crates/edge/byteserve" }
 timbre-edge-codec = { path = "crates/edge/codec" }
 timbre-edge-config = { path = "crates/edge/config" }
@@ -63,6 +64,7 @@ timbre-edge-text = { path = "crates/edge/text" }
 timbre-edge-tls = { path = "crates/edge/tls" }
 timbre-kernel = { path = "crates/kernel" }
 timbre-activity = { path = "crates/modules/activity" }
+timbre-api = { path = "crates/modules/api" }
 timbre-audit = { path = "crates/modules/audit" }
 timbre-auth = { path = "crates/modules/auth" }
 timbre-auth_guard = { path = "crates/modules/auth_guard" }

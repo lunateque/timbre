@@ -2018,9 +2018,11 @@ name = "timbre"
 version = "0.0.0"
 dependencies = [
  "timbre-activity",
+ "timbre-api",
  "timbre-audit",
  "timbre-auth",
  "timbre-auth_guard",
+ "timbre-edge-api",
  "timbre-edge-config",
  "timbre-edge-crypto",
  "timbre-edge-http",
@@ -2048,6 +2050,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "timbre-api"
+version = "0.0.0"
+dependencies = [
+ "timbre-edge-api",
+ "timbre-edge-byteserve",
+ "timbre-edge-config",
+ "timbre-edge-http",
+ "timbre-edge-runtime",
+ "timbre-kernel",
+]
+
+[[package]]
 name = "timbre-audit"
 version = "0.0.0"
 dependencies = [
@@ -2071,6 +2085,15 @@ name = "timbre-auth_guard"
 version = "0.0.0"
 dependencies = [
  "timbre-edge-config",
+ "timbre-kernel",
+]
+
+[[package]]
+name = "timbre-edge-api"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
  "timbre-kernel",
 ]
 

@@ -197,6 +197,7 @@ fn sync_since_rejects_mismatched_principal() {
                             })
                     },
                     deny: |_, _, _: Denial| Response::new(401),
+                    form_credentials: false,
                 },
                 |ctx, _| {
                     *ctx.resource::<Captured>().unwrap().0.lock().unwrap() = Some(ctx.clone());
@@ -222,10 +223,12 @@ fn sync_since_rejects_mismatched_principal() {
         method: Method::Get,
         path: "/_auth".to_owned(),
         param: None,
+        params: Vec::new(),
         query: Vec::new(),
         headers: vec![("authorization".to_owned(), b"bob".to_vec())],
         peer: SocketAddr::new(ip, 12345),
         client: ip,
+        from_trusted_proxy: false,
         body: Body::Empty,
     };
     let RouteMatch::Found(matched) = kernel.find_route(Method::Get, "/_auth") else {

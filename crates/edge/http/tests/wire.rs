@@ -77,3 +77,39 @@ fn an_oversized_header_block_is_refused_on_http1() {
     );
     server.stop();
 }
+
+#[test]
+fn multi_segment_params_and_trusted_proxy_flag_reach_handlers() {
+    let untrusted = TestServer::start(|_| {});
+    assert_eq!(
+        untrusted.body(&request_with("GET", "/items/track/42", &[], "")),
+        "kind=track,id=42|kind=track|id=42|trusted=false"
+    );
+    // Dot segments climbing above the root are rejected with 400.
+    assert!(
+        untrusted
+            .status_line(&request_with("GET", "/items/%2e%2e/%2e%2e/x", &[], ""))
+            .starts_with("HTTP/1.1 400")
+    );
+    // Single-dot segments collapse during RFC 3986 normalization so no capture
+    // ever reaches a handler as `.` or `..`.
+    assert!(
+        untrusted
+            .status_line(&request_with("GET", "/items/./42", &[], ""))
+            .starts_with("HTTP/1.1 404")
+    );
+    untrusted.stop();
+
+    let trusted = TestServer::start(|cfg| {
+        cfg.trusted_proxies = vec!["127.0.0.1".to_owned()];
+    });
+    assert_eq!(
+        trusted.body(&request_with("GET", "/items/album/7", &[], "")),
+        "kind=album,id=7|kind=album|id=7|trusted=true"
+    );
+    assert_eq!(
+        trusted.body(&request_with("GET", "/proxy-check", &[], "")),
+        "|kind=-|id=-|trusted=true"
+    );
+    trusted.stop();
+}

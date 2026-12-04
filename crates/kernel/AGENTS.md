@@ -12,7 +12,18 @@ on (`Runtime`, `ThreadRuntime`, `block_on`).
 ## Routes and guards (deny by default)
 
 Every route registers with a mandatory `Guard`: `Guard::Public`, or
-`Guard::Requires { permission, extract, deny }`. `Kernel::find_route`
+`Guard::Requires { permission, extract, deny, form_credentials }`.
+`form_credentials` tells the HTTP edge whether `application/x-www-form-urlencoded`
+POST bodies may carry credentials (buffered and merged into `query` before the
+guard runs); header-only protocols set it to `false` so unauthenticated form
+POSTs cannot bypass pre-auth guard checks. Patterns may carry named
+`{name}` capture segments at any position (no duplicate names in one pattern;
+same literal/capture shape collides with `kernel.route_taken`; literal segments
+beat captures at the earliest differing position regardless of registration
+order). `Matched::params` and `Request::params`/`Request::param_named` expose
+every captured pair in pattern order while `param` keeps the last capture.
+`Request::from_trusted_proxy` records whether the peer matched `trusted_proxies`.
+`Kernel::find_route`
 returns a `RouteMatch::Found(Matched)` whose handler is private — an edge
 cannot hold a handler as a value, so it cannot call one around its guard.
 `Kernel::guarded(ctx, &matched, &request)` runs the check (the protocol's
@@ -41,7 +52,9 @@ failure, so a cancelled attempt buys no free guess; it publishes no
 `AuthFailed` and writes no journal row, because no verdict ever said what
 went wrong. A forbidden request (recognized identity, missing permission)
 is audited: `kernel.access_denied` at `warn` regardless of the filter,
-plus the `AccessDenied` signal.
+plus the `AccessDenied` signal. `Authorized` contexts also carry the resolved
+canonical client address so secondary port permission checks can emit the same
+audit line and signal through `Ctx::deny_permission`.
 
 ## Ports
 

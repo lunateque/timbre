@@ -92,8 +92,10 @@ pub struct Request {
     pub method: Method,
     /// The decoded request path.
     pub path: String,
-    /// The value captured by a `{name}` route segment, when the route has one.
+    /// The last captured value of a `{name}` route segment, when the route has one.
     pub param: Option<String>,
+    /// All captured `(name, value)` pairs from `{name}` route segments, in pattern order.
+    pub params: Vec<(String, String)>,
     /// Query parameters in wire order; keys may repeat.
     pub query: Vec<(String, String)>,
     /// Headers as `(name, value)` pairs: names are lowercased by the edge,
@@ -104,11 +106,22 @@ pub struct Request {
     pub peer: SocketAddr,
     /// The address of the client behind any trusted proxies.
     pub client: IpAddr,
+    /// Whether `peer` matched the HTTP edge's `trusted_proxies` list.
+    pub from_trusted_proxy: bool,
     /// The request body.
     pub body: Body,
 }
 
 impl Request {
+    /// The value captured by `{name}` in the matched route pattern, if any.
+    #[must_use]
+    pub fn param_named(&self, name: &str) -> Option<&str> {
+        self.params
+            .iter()
+            .find(|(stored, _)| stored == name)
+            .map(|(_, value)| value.as_str())
+    }
+
     /// The first value of query key `key`, in wire order.
     #[must_use]
     pub fn query_first(&self, key: &str) -> Option<&str> {

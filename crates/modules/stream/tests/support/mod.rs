@@ -118,6 +118,7 @@ impl Harness {
                         permission: TEST_PERM,
                         extract: extract_bearer,
                         deny: deny_test,
+                        form_credentials: false,
                     },
                     capture_handler,
                 )?;
@@ -272,6 +273,7 @@ pub(crate) fn dummy_request(method: Method, headers: &[(&str, &str)]) -> Request
         method,
         path: "/stream".to_owned(),
         param: None,
+        params: Vec::new(),
         query: Vec::new(),
         headers: headers
             .iter()
@@ -279,6 +281,7 @@ pub(crate) fn dummy_request(method: Method, headers: &[(&str, &str)]) -> Request
             .collect(),
         peer: SocketAddr::new(ip, 1234),
         client: ip,
+        from_trusted_proxy: false,
         body: Body::Empty,
     }
 }

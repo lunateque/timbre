@@ -30,10 +30,12 @@ pub fn subsonic_params(data: &[u8]) {
         method: Method::Get,
         path: "/rest/ping".to_owned(),
         param: None,
+        params: Vec::new(),
         query: pairs.clone(),
         headers: Vec::new(),
         peer: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4533),
         client: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        from_trusted_proxy: false,
         body: Body::Empty,
     };
 

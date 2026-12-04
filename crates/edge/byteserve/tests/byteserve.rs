@@ -90,6 +90,7 @@ fn req(method: Method, headers: &[(&str, &str)]) -> Request {
         method,
         path: "/stream".to_owned(),
         param: None,
+        params: Vec::new(),
         query: Vec::new(),
         headers: headers
             .iter()
@@ -97,6 +98,7 @@ fn req(method: Method, headers: &[(&str, &str)]) -> Request {
             .collect(),
         peer: SocketAddr::new(ip, 1234),
         client: ip,
+        from_trusted_proxy: false,
         body: Body::Empty,
     }
 }

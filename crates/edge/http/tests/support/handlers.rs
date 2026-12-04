@@ -62,6 +62,25 @@ pub(crate) fn param(_: Ctx, request: Request) -> BoxFuture<Fallible<Response>> {
     })
 }
 
+/// Echoes every captured `(name, value)` route parameter and `from_trusted_proxy`.
+pub(crate) fn params_and_proxy(_: Ctx, request: Request) -> BoxFuture<Fallible<Response>> {
+    Box::pin(async move {
+        let pairs = request
+            .params
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<String>>()
+            .join(",");
+        let kind = request.param_named("kind").unwrap_or("-");
+        let id = request.param_named("id").unwrap_or("-");
+        let body = format!(
+            "{pairs}|kind={kind}|id={id}|trusted={}",
+            request.from_trusted_proxy
+        );
+        Ok(Response::new(200).with_body(Body::text(&body)))
+    })
+}
+
 /// A stream whose first chunk arrives only after 400 ms: the body outlives
 /// a handler timeout configured much shorter, so the deadline must not cut
 /// it.
