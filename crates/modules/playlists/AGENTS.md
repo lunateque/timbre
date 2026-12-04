@@ -19,7 +19,18 @@ registered, reads skip track ids the catalog no longer has via lightweight
 `Catalog::track_durations`, summaries reflect the live count and combined
 duration, and `update` prunes vanished tracks before applying `remove_indices`
 (retrying if concurrent edits shifted the snapshot). When `Catalog` is absent,
-stored entries are returned unfiltered with zero duration.
+stored entries are returned unfiltered with zero duration. Every create, update and delete advances a monotonic `playlists_sync` sequence,
+records visibility-scoped tombstones in `playlists_tombstones` (bounding private
+`'owner'` tombstones per owner in `playlists_owner_sync` independently from
+shared `'others'`/`'all'` tombstones in `playlists_sync` so one user cannot
+evict another's history), and serves keyset-paginated `Playlists::sync_since`
+(`limit` in `1..=500`; `0` returns `400 playlists.invalid_input`; non-zero
+cursors behind `pruned_through_seq` or ahead of `latest_seq` return
+`reset_required`). User purges write `'others'` tombstones for previously public
+playlists and clear `playlists_owner_sync` so recreated accounts never inherit
+old tombstones. `UpdatePlaylist::expected_updated_at` enforces optimistic
+concurrency at millisecond precision and rejects stale updates with `409
+playlists.conflict` without mutating storage.
 
 ```toml
 [playlists]
@@ -52,8 +63,9 @@ max_total_entries_per_user = 50000 # 1..=500000
   user.
 - `playlists.forbidden`: a present principal does not match `actor`, or the
   caller tried to modify or delete another user's public playlist.
-- `playlists.conflict`: concurrent edits repeatedly changed the playlist during
-  an index-based removal.
+- `playlists.conflict`: `expected_updated_at` did not match the stored playlist
+  timestamp, or concurrent edits repeatedly changed the playlist during an
+  index-based removal.
 - `playlists.limit_reached`: creating or updating would exceed the configured
   per-user playlist, per-playlist track, or per-user total entry cap.
 - `playlists.stored_owner_invalid`: a persisted playlist row holds a

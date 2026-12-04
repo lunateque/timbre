@@ -171,14 +171,18 @@ fn asset_response(
 
 /// Turn a [`Transcoded`] stream (or `head_only` probe) into an HTTP `200 OK`
 /// response with `Accept-Ranges: none`, `Cache-Control: no-store`, no `ETag`,
-/// and `X-Content-Type-Options: nosniff`.
+/// `X-Content-Type-Options: nosniff`, and `X-Timbre-Start-Ms`.
 #[must_use]
 pub fn serve_transcoded(transcoded: Transcoded, head_only: bool) -> Response {
+    let start_ms = u64::try_from(transcoded.actual_start.as_millis())
+        .unwrap_or(u64::MAX)
+        .to_string();
     let mut resp = Response::new(200)
         .with_header("content-type", transcoded.mime.as_bytes())
         .with_header("accept-ranges", b"none")
         .with_header("cache-control", b"no-store")
-        .with_header("x-content-type-options", b"nosniff");
+        .with_header("x-content-type-options", b"nosniff")
+        .with_header("x-timbre-start-ms", start_ms.as_bytes());
     if let Some(len) = transcoded.content_length {
         let len_text = len.to_string();
         resp = resp.with_header("content-length", len_text.as_bytes());

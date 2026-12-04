@@ -75,6 +75,43 @@ pub struct UpdatePlaylist<'a> {
     /// Zero-based indices to remove from the visible entry list before
     /// `add_tracks` are appended.
     pub remove_indices: &'a [usize],
+    /// Optimistic concurrency guard: when set, the update succeeds only if the
+    /// playlist's stored `updated_at` matches at millisecond precision, and
+    /// fails with a conflict (`409`) without mutating the playlist otherwise.
+    pub expected_updated_at: Option<SystemTime>,
+}
+
+/// A playlist deleted or hidden from the syncing user since their last cursor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaylistTombstone {
+    /// Monotonic playlist sequence number at which the removal became visible.
+    pub seq: u64,
+    /// Opaque playlist id removed from the caller's view.
+    pub id: String,
+}
+
+/// One keyset-paginated page of playlist changes visible to the acting user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaylistSyncPage {
+    /// Highest committed playlist sequence number in the snapshot.
+    pub latest_seq: u64,
+    /// Sequence cursor to pass as `since` on the next call.
+    ///
+    /// When `reset_required` is `true`, this is `0`; when `has_more` is `true`,
+    /// this is the highest sequence included in this page; when `has_more` is
+    /// `false`, this equals `latest_seq`.
+    pub next_since: u64,
+    /// Whether more visible changes remain after `next_since` in this snapshot.
+    pub has_more: bool,
+    /// `true` when `since` falls behind pruned tombstones or exceeds
+    /// `latest_seq`; callers must clear local playlist state and re-sync from
+    /// `since = 0`.
+    pub reset_required: bool,
+    /// Visible playlists created or updated after `since`.
+    pub playlists: Vec<PlaylistSummary>,
+    /// Visible playlist removals after `since`, including public playlists
+    /// that became private to another user.
+    pub tombstones: Vec<PlaylistTombstone>,
 }
 
 /// Read and manage user playlists.
@@ -155,4 +192,20 @@ pub trait Playlists: Port {
     /// Returns a failure if `id` is invalid, the playlist is absent, not owned
     /// by `actor`, a present principal does not match `actor`, or storage fails.
     fn delete(&self, ctx: &Ctx, actor: &UserName, id: &str) -> Fallible;
+
+    /// Keyset-paginated playlist changes visible to `actor` strictly after
+    /// `since`, capped at `limit` (`1..=MAX_PAGE_LIMIT`) total items across
+    /// summaries and tombstones.
+    ///
+    /// # Errors
+    /// Returns a failure if `limit` is `0` (`400`), exceeds
+    /// [`MAX_PAGE_LIMIT`](crate::MAX_PAGE_LIMIT) (`kernel.page_too_large`), a
+    /// present principal does not match `actor`, or storage fails.
+    fn sync_since(
+        &self,
+        ctx: &Ctx,
+        actor: &UserName,
+        since: u64,
+        limit: usize,
+    ) -> Fallible<PlaylistSyncPage>;
 }

@@ -379,6 +379,7 @@ fn disposition_and_transcoded_headers_protect_wire() {
         Transcoded {
             mime: "audio/ogg",
             content_length: Some(1234),
+            actual_start: Duration::from_millis(12_345),
             body: None,
         },
         true,
@@ -391,5 +392,6 @@ fn disposition_and_transcoded_headers_protect_wire() {
         Some(b"nosniff".as_slice())
     );
     assert_eq!(resp.header("content-length"), Some(b"1234".as_slice()));
+    assert_eq!(resp.header("x-timbre-start-ms"), Some(b"12345".as_slice()));
     assert!(resp.header("etag").is_none());
 }

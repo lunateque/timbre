@@ -167,3 +167,24 @@ pub trait Directory: Port {
     /// The provider's failure when the lookup cannot be made.
     fn device(&self, ctx: &Ctx, device: &str) -> Fallible<Option<DirectoryDevice>>;
 }
+
+/// Narrow write port for revoking an issued device without exposing secret
+/// issuance or broader account administration.
+///
+/// Implementations block on storage, so asynchronous callers go through
+/// [`Ctx::blocking`](crate::Ctx::blocking).
+pub trait DeviceControl: Port {
+    /// Revoke `device_id` belonging to `user`.
+    ///
+    /// Fails closed when [`Ctx::principal`](crate::Ctx::principal) is absent:
+    /// an authenticated principal must either match `user` or hold the auth
+    /// admin permission, otherwise the call fails with a forbidden error
+    /// (`403`). Malformed, absent, or foreign-owned device ids fail as not
+    /// found (`404`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a failure when the caller is unauthenticated or forbidden, the
+    /// device does not exist for `user`, or storage fails.
+    fn revoke_device(&self, ctx: &Ctx, user: &UserName, device_id: &str) -> Fallible;
+}

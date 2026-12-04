@@ -128,6 +128,13 @@ fn write_update(
 ) -> Fallible<WriteAttempt> {
     let row = store::by_id(sql, id)?.ok_or_else(|| PlaylistsFailure::NotFound.boxed())?;
     check_owner(&row, actor)?;
+    if let Some(expected) = changes.expected_updated_at
+        && row.updated_at != timbre_kernel::clock::unix_millis(expected)
+    {
+        return Err(PlaylistsFailure::Conflict.boxed());
+    }
+    let was_public = row.public;
+    let updated_at = now.max(row.updated_at.saturating_add(1));
     let name = new_name.map_or(row.name, str::to_owned);
     let comment = match new_comment {
         CommentEdit::Keep => row.comment,
@@ -190,7 +197,13 @@ fn write_update(
             store::replace_entries(sql, id, &list)?;
         }
     }
-    store::update_header(sql, id, &name, comment.as_deref(), public, now)?;
+    if !was_public && public {
+        crate::sync::clear_tombstone(sql, id)?;
+    }
+    store::update_header(sql, id, &name, comment.as_deref(), public, updated_at)?;
+    if was_public && !public {
+        crate::sync::record_tombstone(sql, id, &row.owner, crate::sync::Audience::Others)?;
+    }
     Ok(WriteAttempt::Done(PlaylistRow {
         id: row.id,
         owner: row.owner,
@@ -198,7 +211,7 @@ fn write_update(
         comment,
         public,
         created_at: row.created_at,
-        updated_at: now,
+        updated_at,
     }))
 }
 

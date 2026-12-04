@@ -1,4 +1,5 @@
 mod commands;
+mod device_control;
 mod lastuse;
 mod profile;
 mod provider;
@@ -10,7 +11,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use timbre_edge_config::Config;
 use timbre_edge_sqlite::SharedDatabase;
 use timbre_kernel::credential::{Credential, RejectReason};
+use timbre_kernel::guard::{Denial, Extraction, Guard};
+use timbre_kernel::http::{Body, Method, Request, Response};
 use timbre_kernel::identity::{Identity, Permission};
+use timbre_kernel::route::RouteMatch;
 use timbre_kernel::signals::{
     AuthFailed, DeviceIssued, DeviceRevoked, PermissionsChanged, UserAdded, UserRemoved,
 };
@@ -76,8 +80,33 @@ fn other_module(registry: &mut Registry) -> Fallible {
         ));
         Ok(())
     });
-    registry.provide::<dyn Signals>(Arc::new(Recorded::default()))
+    registry.provide::<dyn Signals>(Arc::new(Recorded::default()))?;
+    registry.route(
+        Method::Get,
+        "/_test/principal",
+        Guard::Requires {
+            permission: OTHER,
+            extract: |request| {
+                request
+                    .header("x-api-key")
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                    .map_or(Extraction::None, |key| {
+                        Extraction::One(Credential::ApiKey(Secret::new(key.to_owned())))
+                    })
+            },
+            deny: |_, _, _: Denial| Response::new(401),
+        },
+        |ctx, _| {
+            if let Some(slot) = ctx.resource::<CapturedCtx>() {
+                *slot.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(ctx);
+            }
+            Box::pin(async { Ok(Response::new(200)) })
+        },
+    )
 }
+
+#[derive(Default)]
+struct CapturedCtx(Mutex<Option<Ctx>>);
 
 fn names(permissions: &[Permission]) -> Vec<&str> {
     permissions.iter().map(|held| held.as_str()).collect()
@@ -156,6 +185,8 @@ impl Fixture {
             )))
             .unwrap()
             .with(Arc::new(timbre_kernel::command::Output::new(writer)))
+            .unwrap()
+            .with(Arc::new(CapturedCtx::default()))
             .unwrap();
         let runtime = Arc::new(ThreadRuntime::new());
         let kernel = Registry::new()
@@ -184,6 +215,44 @@ impl Fixture {
 
     pub(crate) fn ctx(&self) -> &Ctx {
         &self.ctx
+    }
+
+    /// Mint a `Ctx` carrying the real `Principal` produced by authenticating
+    /// `secret` through a guarded route.
+    pub(crate) fn ctx_as_secret(&self, secret: &Secret<String>) -> Ctx {
+        let request = Request {
+            method: Method::Get,
+            path: "/_test/principal".to_owned(),
+            param: None,
+            query: Vec::new(),
+            headers: vec![("x-api-key".to_owned(), secret.expose().as_bytes().to_vec())],
+            peer: std::net::SocketAddr::new(CLIENT, 44321),
+            client: CLIENT,
+            body: Body::Empty,
+        };
+        let RouteMatch::Found(matched) = self
+            .ctx
+            .kernel()
+            .find_route(Method::Get, "/_test/principal")
+        else {
+            panic!("test principal route missing");
+        };
+        let Ok(authorized) = block_on(self.ctx.kernel().guarded(
+            self.ctx.clone(),
+            &matched,
+            &request,
+        )) else {
+            panic!("secret must authorize through guard");
+        };
+        let _ = block_on(authorized.run(request)).unwrap();
+        self.ctx
+            .resource::<CapturedCtx>()
+            .unwrap()
+            .0
+            .lock()
+            .unwrap()
+            .take()
+            .expect("handler captured authenticated ctx")
     }
 
     /// Run a registered command exactly as the binary dispatches it.

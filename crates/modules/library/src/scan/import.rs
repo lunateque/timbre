@@ -300,6 +300,7 @@ fn write_track(sql: &Connection, path: &Path, item: &Imported) -> Fallible<i64> 
             [track],
         )?;
     }
+    crate::sync::touch_track_if_grouped(sql, track)?;
     Ok(track)
 }
 

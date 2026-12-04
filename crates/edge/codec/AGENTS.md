@@ -9,9 +9,14 @@ MP3, and ADTS AAC-LC. External codec crates (`symphonia`, `opus-pure`,
 
 Decoding validates channel count (`1..=8`) and sample rate (`8_000..=384_000` Hz)
 before allocating PCM buffers, caps consecutive recoverable decode errors at 64,
-and bounds seek discard (10 s) and unseekable decode-skip (30 s). Exact length
-estimation is supported for Ogg Opus (CBR with fixed packets per page) and CBR
-MP3, with a backstop that preserves stream framing if a container header lies.
+caps Symphonia probe/seek reads at 16 MiB so unindexed containers fail cleanly,
+and bounds seek discard (10 s, reflected in clamped `actual_start`) and
+unseekable decode-skip (30 s, clamping exact-length raw ADTS seeks past EOF
+within 30 s). Exact length estimation is supported for Ogg Opus (CBR with fixed
+packets per page) and CBR MP3, with a backstop that preserves stream framing if
+a container header lies. Both `TranscodePipeline::open_and_prime` and
+`probe_head_only` (which seeks without allocating a PCM decoder) report the
+exact post-seek `actual_start` offset in `ProbeInfo`.
 
 ## Ports
 

@@ -20,6 +20,8 @@ pub const FORBIDDEN: FailureCode = FailureCode::new("library.forbidden");
 pub const IO_FAILED: FailureCode = FailureCode::new("library.io_failed");
 /// A setting in `[library]` is unusable.
 pub const INVALID_CONFIG: FailureCode = FailureCode::new("library.invalid_config");
+/// A caller supplied an invalid query parameter.
+pub const INVALID_INPUT: FailureCode = FailureCode::new("library.invalid_input");
 
 pub(crate) enum LibraryFailure {
     NotFound,
@@ -31,6 +33,7 @@ pub(crate) enum LibraryFailure {
     Forbidden,
     Io(std::io::Error),
     InvalidConfig,
+    InvalidInput(&'static str),
 }
 
 impl std::fmt::Debug for LibraryFailure {
@@ -55,11 +58,13 @@ impl Failure for LibraryFailure {
             Self::Forbidden => FORBIDDEN,
             Self::Io(_) => IO_FAILED,
             Self::InvalidConfig => INVALID_CONFIG,
+            Self::InvalidInput(_) => INVALID_INPUT,
         }
     }
 
     fn status(&self) -> u16 {
         match self {
+            Self::InvalidInput(_) => 400,
             Self::NotFound => 404,
             Self::ScanRunning => 409,
             Self::ImageTooLarge => 413,
@@ -82,6 +87,7 @@ impl Failure for LibraryFailure {
             Self::InvalidConfig => {
                 "scan_workers must be at least 1 and tag names must not be empty"
             }
+            Self::InvalidInput(message) => message,
         }
     }
 }

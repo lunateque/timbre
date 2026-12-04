@@ -17,7 +17,7 @@ use timbre_kernel::clock::{from_unix_millis, now_unix_millis};
 use timbre_kernel::identity::UserName;
 use timbre_kernel::page::{MAX_PAGE_LIMIT, Page, PageRequest, Window};
 use timbre_kernel::playlists::{
-    CreatePlaylist, PlaylistDetail, PlaylistSummary, Playlists, UpdatePlaylist,
+    CreatePlaylist, PlaylistDetail, PlaylistSummary, PlaylistSyncPage, Playlists, UpdatePlaylist,
 };
 use timbre_kernel::{Ctx, Fallible, log};
 
@@ -61,7 +61,10 @@ pub(crate) fn summary_from_counts(
     Ok(tally_counts(counts, &map))
 }
 
-fn tally_counts(counts: &[(String, u64)], map: &HashMap<String, Duration>) -> (u64, Duration) {
+pub(crate) fn tally_counts(
+    counts: &[(String, u64)],
+    map: &HashMap<String, Duration>,
+) -> (u64, Duration) {
     let mut live_count = 0u64;
     let mut total = Duration::ZERO;
     for (id, occurrences) in counts {
@@ -293,7 +296,7 @@ impl Playlists for PlaylistsModule {
         shared_db(ctx)?.get(ctx)?.write(|sql| {
             let row = store::by_id(sql, id)?.ok_or_else(|| PlaylistsFailure::NotFound.boxed())?;
             check_owner(&row, actor)?;
-            store::delete_by_id(sql, id)
+            store::delete_by_id(sql, id, &row.owner, row.public)
         })?;
         log!(
             ctx,
@@ -303,5 +306,15 @@ impl Playlists for PlaylistsModule {
             owner = actor.as_str()
         );
         Ok(())
+    }
+
+    fn sync_since(
+        &self,
+        ctx: &Ctx,
+        actor: &UserName,
+        since: u64,
+        limit: usize,
+    ) -> Fallible<PlaylistSyncPage> {
+        crate::sync_read::sync_since(ctx, actor, since, limit)
     }
 }

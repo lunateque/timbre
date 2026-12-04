@@ -244,6 +244,8 @@ pub struct Transcoded {
     pub mime: &'static str,
     /// Exact byte length when requested and determinable, else `None`.
     pub content_length: Option<u64>,
+    /// Actual playback start offset into the source track after container seeking.
+    pub actual_start: Duration,
     /// Streamed audio chunks, or `None` for `head_only` requests.
     pub body: Option<Pin<Box<dyn Chunks + Send + Sync>>>,
 }

@@ -8,12 +8,13 @@
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use timbre_kernel::activity::{
-    Activity, AlbumActivityList, AlbumStats, Bookmark, ItemKind, NowPlayingEntry, PlayQueue,
-    RatedItem, SaveBookmark, SavePlayQueue, Scrobble, StarredItem, TrackStats,
+    Activity, ActivitySyncPage, AlbumActivityList, AlbumStats, Bookmark, ItemKind, NowPlayingEntry,
+    PlayQueue, RatedItem, SaveBookmark, SavePlayQueue, Scrobble, StarredItem, TrackStats,
 };
 use timbre_kernel::catalog::{
-    Album, AlbumDetail, AlbumOrder, Artist, ArtistDetail, Catalog, Genre, Lyrics, MediaSource,
-    OpenedMedia, RandomTracksFilter, ReplayGain, ScanStatus, SearchResults, SearchWindows, Track,
+    Album, AlbumDetail, AlbumOrder, Artist, ArtistDetail, Catalog, CatalogSyncPage, Genre, Lyrics,
+    MediaSource, OpenedMedia, RandomTracksFilter, ReplayGain, ScanStatus, SearchResults,
+    SearchWindows, Track,
 };
 use timbre_kernel::identity::UserName;
 use timbre_kernel::page::{Page, PageRequest};
@@ -131,6 +132,9 @@ impl Activity for FakeActivity {
     fn delete_bookmark(&self, _: &Ctx, _: &UserName, _: &str) -> Fallible {
         Ok(())
     }
+    fn sync_since(&self, _: &Ctx, _: &UserName, _: u64, _: usize) -> Fallible<ActivitySyncPage> {
+        unreachable!()
+    }
 }
 
 pub(crate) struct FakeCatalog;
@@ -230,6 +234,9 @@ impl Catalog for FakeCatalog {
     fn start_scan(&self, _: &Ctx, _: bool) -> Fallible<ScanStatus> {
         Ok(ScanStatus::default())
     }
+    fn sync_since(&self, _: &Ctx, _: u64, _: usize) -> Fallible<CatalogSyncPage> {
+        unreachable!()
+    }
 }
 
 fn sample_track(id: &str) -> Track {
@@ -267,6 +274,7 @@ fn sample_track(id: &str) -> Track {
         channels: Some(2),
         bit_depth: Some(16),
         suffix: "flac".to_owned(),
+        validator: None,
         created: UNIX_EPOCH,
     }
 }

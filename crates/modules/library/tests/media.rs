@@ -272,8 +272,18 @@ fn synced_sidecar_wins_over_plain_without_discarding_other_languages() {
     assert_eq!(lyrics[0].lines[0].start, Some(Duration::from_millis(1050)));
     assert_eq!(&*lyrics[0].lines[0].text, "line word");
     assert_eq!(
-        lyrics[0].lines[0].words[0].start,
-        Duration::from_millis(1950)
+        (
+            lyrics[0].lines[0].words[0].start,
+            &*lyrics[0].lines[0].words[0].text,
+        ),
+        (Duration::from_millis(1050), "line ")
+    );
+    assert_eq!(
+        (
+            lyrics[0].lines[0].words[1].start,
+            &*lyrics[0].lines[0].words[1].text,
+        ),
+        (Duration::from_millis(1950), "word")
     );
     assert_eq!(&*lyrics[1].lines[0].text, "Japanese");
     let lyrics = port

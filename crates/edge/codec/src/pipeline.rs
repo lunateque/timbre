@@ -6,7 +6,7 @@ use std::time::Duration;
 use timbre_kernel::Fallible;
 use timbre_kernel::media::TargetCodec;
 
-use crate::decode::{AudioFileDecoder, probe_file};
+use crate::decode::{AudioFileDecoder, probe_for_offset, samples_to_duration};
 use crate::dsp::{
     choose_output_bitrate, choose_output_channels, choose_output_rate, downmix_interleaved,
 };
@@ -14,7 +14,6 @@ use crate::encode_aac::StreamingAacEncoder;
 use crate::encode_mp3::{StreamingMp3Encoder, plan_cbr_mp3};
 use crate::encode_opus::{StreamingOpusEncoder, audio_pre_skip, plan_cbr_opus};
 use crate::resample::{Resampler, exact_output_frames};
-use crate::scan::duration_to_samples;
 
 const MAX_EXACT_DURATION_SECS: u64 = 24 * 60 * 60;
 
@@ -59,6 +58,8 @@ pub struct ProbeInfo {
     pub output_channels: u8,
     /// Effective output bitrate in kbps after codec clamping/rounding.
     pub output_bitrate_kbps: u32,
+    /// Actual start offset into the source track after container seeking.
+    pub actual_start: Duration,
 }
 
 /// Output of one blocking pipeline step.
@@ -79,7 +80,7 @@ pub struct StepResult {
 /// Returns `codec.io`, `codec.unsupported`, or `codec.invalid`.
 pub fn probe_head_only(file: File, cfg: &TranscodeConfig) -> Fallible<ProbeInfo> {
     let need_exact = cfg.estimate_content_length && !matches!(cfg.target, TargetCodec::Aac);
-    let probed = probe_file(file, &cfg.container_hint, need_exact)?;
+    let probed = probe_for_offset(file, &cfg.container_hint, cfg.time_offset, need_exact)?;
 
     let out_rate = choose_output_rate(probed.sample_rate, cfg.target, cfg.max_sample_rate);
     let out_channels = choose_output_channels(probed.channels, cfg.max_channels);
@@ -93,8 +94,7 @@ pub fn probe_head_only(file: File, cfg: &TranscodeConfig) -> Fallible<ProbeInfo>
 
     let content_length = if need_exact {
         if let Some(total_in) = probed.total_samples {
-            let offset_samples = duration_to_samples(cfg.time_offset, probed.sample_rate)?;
-            let remaining_in = total_in.saturating_sub(offset_samples);
+            let remaining_in = total_in.saturating_sub(probed.actual_start_sample);
             match bounded_expected_out(remaining_in, probed.sample_rate, out_rate) {
                 Some(expected_out) => match cfg.target {
                     TargetCodec::Opus => {
@@ -124,6 +124,7 @@ pub fn probe_head_only(file: File, cfg: &TranscodeConfig) -> Fallible<ProbeInfo>
         output_sample_rate: out_rate,
         output_channels: out_channels,
         output_bitrate_kbps: out_bitrate,
+        actual_start: samples_to_duration(probed.actual_start_sample, probed.sample_rate),
     })
 }
 
@@ -268,6 +269,7 @@ impl TranscodePipeline {
             output_sample_rate: out_rate,
             output_channels: out_channels,
             output_bitrate_kbps: out_bitrate,
+            actual_start: samples_to_duration(decoder.actual_start_sample(), in_rate),
         };
 
         let mut pipeline = Self {

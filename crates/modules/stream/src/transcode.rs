@@ -56,11 +56,20 @@ pub(crate) async fn run_transcode(
         .unwrap_or_else(|| settings.default_bitrate(req.codec));
 
     if req.head_only {
+        // Zero-offset HEAD probes only read container headers, so they share
+        // `direct_pool` to stay responsive when `transcode_pool` is full.
+        // Seeking HEAD probes perform container seek/scan work and must be
+        // bounded by `transcode_pool`.
+        let head_pool = if req.time_offset.is_zero() {
+            direct_pool
+        } else {
+            transcode_pool
+        };
         return run_head_only(
             ctx,
             started,
             catalog,
-            direct_pool,
+            head_pool,
             key,
             user,
             requested_kbps,
@@ -131,6 +140,7 @@ pub(crate) async fn run_transcode(
     Ok(Transcoded {
         mime: probe.mime,
         content_length: probe.content_length,
+        actual_start: probe.actual_start,
         body: Some(Box::pin(stream)),
     })
 }
@@ -143,15 +153,13 @@ async fn run_head_only(
     ctx: Ctx,
     started: Instant,
     catalog: Arc<dyn Catalog>,
-    direct_pool: Arc<PermitPool>,
+    pool: Arc<PermitPool>,
     key: PermitKey,
     user: Option<String>,
     requested_kbps: u32,
     req: TranscodeRequest,
 ) -> Fallible<Transcoded> {
-    // Gate HEAD probes under `direct_pool` so they succeed even when the
-    // smaller `transcode_pool` is full while still bounding FDs and probe I/O.
-    let permit = direct_pool.acquire(&ctx, &key)?;
+    let permit = pool.acquire(&ctx, &key)?;
     let hold = Arc::clone(&permit);
     let blocking_ctx = ctx.clone();
     let track_id = req.track_id.clone();
@@ -189,6 +197,7 @@ async fn run_head_only(
     Ok(Transcoded {
         mime: info.mime,
         content_length: info.content_length,
+        actual_start: info.actual_start,
         body: None,
     })
 }

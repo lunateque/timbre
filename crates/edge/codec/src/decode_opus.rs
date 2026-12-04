@@ -11,48 +11,15 @@ use timbre_kernel::Fallible;
 
 use crate::failures;
 pub(crate) use crate::ogg_seek::is_ogg_opus;
-use crate::ogg_seek::{
-    ParsedOpusHead, bisect_ogg_page, find_last_granule, read_opus_headers, read_page_at_cursor,
-    vorbis_to_smpte,
-};
-use crate::scan::duration_to_samples;
+use crate::ogg_seek::{ParsedOpusHead, read_page_at_cursor, vorbis_to_smpte};
+use crate::opus_probe::{OPUS_RATE_U32, plan_opus_seek};
 
-const OPUS_RATE_U32: u32 = 48_000;
 const OPUS_RATE_I32: i32 = 48_000;
-const PREROLL_SAMPLES_48K: u64 = 3_840; // 80 ms (4 * 20 ms) per RFC 7845 section 4.6
-const MAX_DISCARD_SAMPLES_48K: u64 = 10 * 48_000;
 const MAX_CONSECUTIVE_ERRORS: u32 = 64;
 const MAX_SKIPPED_PAGES: u32 = 1024;
 const MAX_PACKET_BYTES: usize = 16 * 1024 * 1024;
 const HEADER_TYPE_CONTINUED: u8 = 0x01;
 const HEADER_TYPE_EOS: u8 = 0x04;
-
-/// Metadata probed from an Ogg Opus container without decoding audio.
-pub(crate) struct OpusProbe {
-    pub(crate) head: ParsedOpusHead,
-    pub(crate) serial: u32,
-    pub(crate) audio_start: u64,
-    pub(crate) file_len: u64,
-    pub(crate) total_samples_48k: Option<u64>,
-}
-
-/// Probe `OpusHead`, `serial`, `audio_start`, and exact total duration.
-pub(crate) fn probe_opus(file: &mut File) -> Fallible<OpusProbe> {
-    let file_len = file.metadata().map_err(failures::io)?.len();
-    let (head, serial, audio_start) = read_opus_headers(file)?;
-    let total_samples_48k = find_last_granule(file, serial, audio_start, file_len)?
-        .map(|g| g.saturating_sub(u64::from(head.pre_skip)));
-    file.seek(SeekFrom::Start(audio_start))
-        .map_err(failures::io)?;
-
-    Ok(OpusProbe {
-        head,
-        serial,
-        audio_start,
-        file_len,
-        total_samples_48k,
-    })
-}
 
 enum CoreDecoder {
     Standard { dec: Box<OpusDecoder>, gain: f32 },
@@ -146,74 +113,34 @@ pub(crate) struct OpusFileDecoder {
 impl OpusFileDecoder {
     /// Open an Ogg Opus file and seek to `time_offset` (bisect + 80 ms preroll).
     pub(crate) fn open(mut file: File, time_offset: Duration) -> Fallible<Self> {
-        let probe = probe_opus(&mut file)?;
-        let decoder = CoreDecoder::from_head(&probe.head)?;
-        let pre_skip = u64::from(probe.head.pre_skip);
-        let target_sample = duration_to_samples(time_offset, OPUS_RATE_U32)?;
-        let ch = usize::from(probe.head.channels);
-
-        if let Some(total) = probe.total_samples_48k
-            && target_sample >= total
-        {
-            return Ok(Self {
-                file,
-                serial: probe.serial,
-                channels: probe.head.channels,
-                mapping_family: probe.head.mapping_family,
-                decoder,
-                target_granule: pre_skip.saturating_add(total),
-                cur_granule: pre_skip.saturating_add(total),
-                max_discard_remaining: 0,
-                partial_packet: Vec::new(),
-                pending_packets: VecDeque::new(),
-                saw_eos: true,
-                consecutive_errors: 0,
-                block_buf: vec![0.0f32; MAX_PACKET_SAMPLES * ch],
-                eof: true,
-                total_samples_48k: probe.total_samples_48k,
-                actual_start_sample: total,
-            });
+        let plan = plan_opus_seek(&mut file, time_offset)?;
+        let decoder = CoreDecoder::from_head(&plan.probe.head)?;
+        let ch = usize::from(plan.probe.head.channels);
+        if !plan.eof {
+            file.seek(SeekFrom::Start(plan.seek_offset))
+                .map_err(failures::io)?;
         }
-
-        let target_granule = pre_skip
-            .checked_add(target_sample)
-            .ok_or_else(|| failures::invalid("opus target granule overflow"))?;
-        let (seek_offset, start_granule) = if target_sample == 0 {
-            (probe.audio_start, 0u64)
-        } else {
-            let seek_granule = target_granule.saturating_sub(PREROLL_SAMPLES_48K);
-            if seek_granule <= pre_skip {
-                (probe.audio_start, 0u64)
-            } else {
-                bisect_ogg_page(
-                    &mut file,
-                    probe.serial,
-                    probe.audio_start,
-                    probe.file_len,
-                    seek_granule,
-                )?
-            }
-        };
-
-        file.seek(SeekFrom::Start(seek_offset))
-            .map_err(failures::io)?;
         Ok(Self {
             file,
-            serial: probe.serial,
-            channels: probe.head.channels,
-            mapping_family: probe.head.mapping_family,
+            serial: plan.probe.serial,
+            channels: plan.probe.head.channels,
+            mapping_family: plan.probe.head.mapping_family,
             decoder,
-            target_granule,
-            cur_granule: start_granule,
-            max_discard_remaining: MAX_DISCARD_SAMPLES_48K.saturating_add(pre_skip),
+            target_granule: plan.target_granule,
+            cur_granule: plan.start_granule,
+            max_discard_remaining: plan.max_discard_remaining,
             partial_packet: Vec::new(),
             pending_packets: VecDeque::new(),
-            saw_eos: false,
+            saw_eos: plan.eof,
             consecutive_errors: 0,
-            block_buf: vec![0.0f32; MAX_PACKET_SAMPLES * ch],
-            eof: false,
-            total_samples_48k: probe.total_samples_48k,
-            actual_start_sample: target_sample,
+            block_buf: if plan.eof {
+                Vec::new()
+            } else {
+                vec![0.0f32; MAX_PACKET_SAMPLES * ch]
+            },
+            eof: plan.eof,
+            total_samples_48k: plan.probe.total_samples_48k,
+            actual_start_sample: plan.actual_start_sample,
         })
     }
 

@@ -136,7 +136,7 @@ struct AlbumRow {
 pub(crate) fn track(sql: &Connection, id: i64) -> Fallible<Track> {
     let row = one(
         sql,
-        "SELECT t.title,t.track_number,t.disc,t.album_id,a.name,a.display_artist,t.source,t.cover_art,t.size,t.created FROM library_tracks t JOIN library_albums a ON a.id=t.album_id WHERE t.id=?1",
+        "SELECT t.title,t.track_number,t.disc,t.album_id,a.name,a.display_artist,t.source,t.cover_art,t.size,t.mtime,t.created FROM library_tracks t JOIN library_albums a ON a.id=t.album_id WHERE t.id=?1",
         [id],
         |row| {
             Ok(TrackRow {
@@ -149,7 +149,8 @@ pub(crate) fn track(sql: &Connection, id: i64) -> Fallible<Track> {
                 source: row.get(6)?,
                 art: row.get(7)?,
                 size: unsigned(row, 8)?,
-                created: unsigned(row, 9)?,
+                mtime: row.get(9)?,
+                created: unsigned(row, 10)?,
             })
         },
     )?;
@@ -214,8 +215,20 @@ pub(crate) fn track(sql: &Connection, id: i64) -> Fallible<Track> {
         channels: properties.channels,
         bit_depth: properties.bit_depth,
         suffix: source.suffix,
+        validator: Some(track_validator(&row.mtime, row.size)),
         created: from_unix_millis(integer(row.created)),
     })
+}
+
+/// Deterministic lowercase hex validator derived from the scanned source
+/// file's modification time and byte size so clients detect in-place audio
+/// replacements even when `track.id` is unchanged.
+fn track_validator(mtime: &str, size: u64) -> String {
+    let mut digest = crate::digest::Digest::default();
+    digest.text("track-validator-v1");
+    digest.text(mtime);
+    digest.number(size);
+    digest.finish()
 }
 
 struct TrackRow {
@@ -228,6 +241,7 @@ struct TrackRow {
     source: String,
     art: Option<String>,
     size: u64,
+    mtime: String,
     created: u64,
 }
 

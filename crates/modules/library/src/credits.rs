@@ -187,12 +187,29 @@ fn split<'a>(name: &'a str, role: &str, settings: &Settings) -> Vec<(&'a str, &'
     out
 }
 
-pub(crate) fn write(
+pub(crate) fn replace(
     sql: &Connection,
     track: Option<i64>,
     album: Option<i64>,
     credits: &[Named],
 ) -> Fallible {
+    let before = crate::sync::credit_artists(sql, track, album)?;
+    crate::store::exec(
+        sql,
+        "DELETE FROM library_credits WHERE track_id=?1 OR album_id=?2",
+        params![track, album],
+    )?;
+    let kept = write(sql, track, album, credits)?;
+    crate::sync::touch_dropped_artists(sql, &before, &kept)
+}
+
+fn write(
+    sql: &Connection,
+    track: Option<i64>,
+    album: Option<i64>,
+    credits: &[Named],
+) -> Fallible<Vec<i64>> {
+    let mut touched = Vec::with_capacity(credits.len());
     for (position, credit) in credits.iter().enumerate() {
         let normalized = fold(&credit.name);
         let key = credit
@@ -200,12 +217,27 @@ pub(crate) fn write(
             .as_ref()
             .map_or_else(|| format!("name:{normalized}"), |id| format!("mb:{id}"));
         let order = order_name(credit.sort.as_deref().unwrap_or(&credit.name));
+        let seq = crate::sync::next_seq(sql)?;
         let artist: i64 = one(
             sql,
-            "INSERT INTO library_artists(artist_key,mbid,name,sort_name,order_name,folded_name) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(artist_key) DO UPDATE SET sort_name=coalesce(excluded.sort_name,library_artists.sort_name),order_name=CASE WHEN excluded.sort_name IS NULL THEN library_artists.order_name ELSE excluded.order_name END RETURNING id",
-            params![key, credit.id, credit.name, credit.sort, order, normalized],
+            "INSERT INTO library_artists(artist_key,mbid,name,sort_name,order_name,folded_name,change_seq) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(artist_key) DO UPDATE SET sort_name=coalesce(excluded.sort_name,library_artists.sort_name),order_name=CASE WHEN excluded.sort_name IS NULL THEN library_artists.order_name ELSE excluded.order_name END,change_seq=excluded.change_seq RETURNING id",
+            params![
+                key,
+                credit.id,
+                credit.name,
+                credit.sort,
+                order,
+                normalized,
+                seq
+            ],
             |row| row.get(0),
         )?;
+        crate::sync::clear_tombstone(
+            sql,
+            timbre_kernel::catalog::CatalogEntityKind::Artist,
+            artist,
+        )?;
+        touched.push(artist);
         let position = i64::try_from(position).unwrap_or(i64::MAX);
         crate::store::exec(
             sql,
@@ -222,7 +254,7 @@ pub(crate) fn write(
             ],
         )?;
     }
-    Ok(())
+    Ok(touched)
 }
 
 pub(crate) fn read(

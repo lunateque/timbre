@@ -158,6 +158,7 @@ fn updates_preserve_duplicates_and_align_indices_with_live_catalog_tracks() {
                 replace_tracks: None,
                 add_tracks: &["t2"],
                 remove_indices: &[1],
+                expected_updated_at: None,
             },
         )
         .unwrap();

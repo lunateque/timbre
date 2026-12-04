@@ -18,6 +18,7 @@ mod media;
 mod scan;
 mod search;
 mod store;
+mod sync;
 mod tree;
 mod views;
 
@@ -102,6 +103,7 @@ pub fn register(registry: &mut Registry) -> Fallible {
     registry.provide::<dyn LibraryTree>(library.clone())?;
     registry.provide::<dyn LibraryState>(library)?;
     registry.migration("library", 1, include_str!("schema.sql"))?;
+    registry.migration("library", 2, include_str!("sync.sql"))?;
     registry.permission(SCAN_PERMISSION, "Run a library scan")?;
     registry.job(log_events::SCAN_RUN, jobs::scan)?;
     registry.job(log_events::WATCH, jobs::watch)?;

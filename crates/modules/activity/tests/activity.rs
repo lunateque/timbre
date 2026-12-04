@@ -173,6 +173,7 @@ fn scrobble_publishes_played_clears_now_playing_and_rejects_future_time() {
                 client: "App",
                 at: Some(far_future),
                 submission: true,
+                op_id: None,
             },
         )
         .unwrap_err()
@@ -188,6 +189,7 @@ fn scrobble_publishes_played_clears_now_playing_and_rejects_future_time() {
             client: "Symfonium",
             at: None,
             submission: false,
+            op_id: None,
         },
     )
     .unwrap();
@@ -206,6 +208,7 @@ fn scrobble_publishes_played_clears_now_playing_and_rejects_future_time() {
                 client: "Symfonium",
                 at: Some(at),
                 submission: true,
+                op_id: None,
             },
         )
         .unwrap();

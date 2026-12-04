@@ -1,11 +1,14 @@
 //! What other modules may read about accounts: the [`Directory`] port.
 
 use crate::config::shared_db;
-use crate::{Auth, devices, log_events::INVALID_STORED_NAME, store};
+use crate::failures::AuthFailure;
+use crate::log_events::{DEVICE_REVOKED, INVALID_STORED_NAME, LOOKUP_FAILED};
+use crate::{Auth, devices, store};
 use timbre_edge_sqlite::rusqlite::Connection;
 use timbre_kernel::clock::from_unix_millis;
-use timbre_kernel::directory::{Directory, DirectoryDevice, DirectoryUser};
+use timbre_kernel::directory::{DeviceControl, Directory, DirectoryDevice, DirectoryUser};
 use timbre_kernel::identity::UserName;
+use timbre_kernel::signals::DeviceRevoked;
 use timbre_kernel::{Ctx, Fallible, Page, PageRequest, log, page::Window};
 
 impl Directory for Auth {
@@ -58,6 +61,78 @@ impl Directory for Auth {
 
     fn device(&self, ctx: &Ctx, device: &str) -> Fallible<Option<DirectoryDevice>> {
         read(ctx, |sql| Ok(devices::by_id(sql, device)?.map(listed)))
+    }
+}
+
+impl DeviceControl for Auth {
+    fn revoke_device(&self, ctx: &Ctx, user: &UserName, device_id: &str) -> Fallible {
+        let Some(principal) = ctx.principal() else {
+            return Err(AuthFailure::Forbidden.boxed());
+        };
+        if principal.user() != user && !principal.has(crate::ADMIN) {
+            return Err(AuthFailure::Forbidden.boxed());
+        }
+        if !timbre_kernel::text::is_valid_id(device_id, 64) {
+            let preview: String = device_id.chars().take(64).collect();
+            log!(
+                ctx,
+                warn,
+                LOOKUP_FAILED,
+                code = crate::failures::NOT_FOUND.as_str(),
+                value = preview.as_str()
+            );
+            return Err(AuthFailure::NotFound {
+                kind: "device",
+                value: preview,
+            }
+            .boxed());
+        }
+        let shared = shared_db(ctx)?;
+        let device = shared.get(ctx)?.write(|sql| {
+            let Some(row) = devices::by_id(sql, device_id)? else {
+                log!(
+                    ctx,
+                    warn,
+                    LOOKUP_FAILED,
+                    code = crate::failures::NOT_FOUND.as_str(),
+                    value = device_id
+                );
+                return Err(AuthFailure::NotFound {
+                    kind: "device",
+                    value: device_id.to_owned(),
+                }
+                .boxed());
+            };
+            if row.user != user.as_str() {
+                log!(
+                    ctx,
+                    warn,
+                    LOOKUP_FAILED,
+                    code = crate::failures::NOT_FOUND.as_str(),
+                    value = device_id
+                );
+                return Err(AuthFailure::NotFound {
+                    kind: "device",
+                    value: device_id.to_owned(),
+                }
+                .boxed());
+            }
+            devices::delete(sql, device_id)?;
+            Ok(row)
+        })?;
+        ctx.publish(&DeviceRevoked {
+            device: device.id.clone(),
+            user: user.clone(),
+        });
+        log!(
+            ctx,
+            info,
+            DEVICE_REVOKED,
+            id = device.id.as_str(),
+            user = device.user.as_str(),
+            label = device.label.as_str(),
+        );
+        Ok(())
     }
 }
 

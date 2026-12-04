@@ -39,6 +39,11 @@ profile; `subsonic` applies it under the client's own parameters and over
 - Provides `timbre_kernel::directory::Directory`: lists users and devices for
   anything that needs to show them, and looks up one device with its stream
   profile.
+- Provides `timbre_kernel::directory::DeviceControl`: revokes a user's device
+  (failing closed with `403 auth.forbidden` when `Ctx::principal()` is absent,
+  enforcing owner-or-admin, pre-validating `device_id` before locking SQLite,
+  verifying device ownership, logging `auth.device_revoked`, and publishing
+  `DeviceRevoked`).
 - Provides the kernel's `CredentialProvider` for `CredentialKind::ApiKey`.
 - Uses `timbre_edge_sqlite::SharedDatabase` and `timbre_edge_config::Config`;
   without either, registration still succeeds and the commands report
@@ -54,7 +59,7 @@ allowed even when no registered module still declares it. Subscribes to nothing.
 ## Failures
 
 `kernel.usage` for malformed commands; `auth.invalid_config`,
-`auth.stored_user_invalid`, `auth.not_found`,
+`auth.stored_user_invalid`, `auth.not_found`, `auth.forbidden`,
 `auth.exists`, `auth.unknown_permission`,
 and `auth.not_configured`.
 The `Directory` port pages its lists and uses `kernel.page_too_large` for

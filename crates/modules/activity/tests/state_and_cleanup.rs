@@ -219,6 +219,7 @@ fn user_removed_and_user_added_wipe_data_for_that_user_only() {
                 client: "Phone",
                 at: None,
                 submission: false,
+                op_id: None,
             },
         )
         .unwrap();

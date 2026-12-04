@@ -34,6 +34,7 @@ fn catalog_validation_and_album_plays_work_when_catalog_is_registered() {
                 client: "App",
                 at: None,
                 submission: true,
+                op_id: None,
             },
         )
         .unwrap_err()
@@ -64,6 +65,7 @@ fn catalog_validation_and_album_plays_work_when_catalog_is_registered() {
                 client: "App",
                 at: Some(base + Duration::from_secs(offset_s)),
                 submission: true,
+                op_id: None,
             },
         )
         .unwrap();

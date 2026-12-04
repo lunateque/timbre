@@ -13,6 +13,7 @@ pub mod failures;
 pub mod fuzzing;
 pub mod ogg;
 mod ogg_seek;
+mod opus_probe;
 pub mod pipeline;
 pub mod resample;
 mod scan;

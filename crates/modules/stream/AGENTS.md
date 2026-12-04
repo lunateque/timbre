@@ -4,11 +4,13 @@
 
 Protocol-independent audio delivery and on-the-fly transcoding. Serves stored
 library tracks directly over verified open file descriptors or transcodes them
-on the fly to Ogg Opus, MP3, or ADTS AAC-LC through `timbre-edge-codec`.
+on the fly to Ogg Opus, MP3, or ADTS AAC-LC through `timbre-edge-codec`,
+propagating post-seek `actual_start` on both full and `head_only` responses.
 
 All byte streams are step-driven pull `Chunks` with 1-step blocking prefetch and
 zero parked threads when paused. Global and per-user concurrency permits bound
-active direct streams (including `head_only` transcode probes) and transcodes
+active direct streams (including zero-offset header-only `head_only` probes) and
+transcodes (including seeking `head_only` probes with `time_offset > 0`)
 independently, staying held across in-flight blocking steps until file handles
 and encoders drop. An RAII `Ledger` emits `stream.audio_served` once per request
 on completion, error, or early drop.

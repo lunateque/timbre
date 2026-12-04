@@ -229,6 +229,15 @@ impl Catalog for FakeCatalog {
     fn start_scan(&self, _ctx: &Ctx, _full: bool) -> Fallible<ScanStatus> {
         Ok(ScanStatus::default())
     }
+
+    fn sync_since(
+        &self,
+        _ctx: &Ctx,
+        _since: u64,
+        _limit: usize,
+    ) -> Fallible<timbre_kernel::catalog::CatalogSyncPage> {
+        unreachable!()
+    }
 }
 
 fn sample_artist(id: &str, name: &str) -> Artist {
@@ -314,6 +323,7 @@ fn sample_track(id: &str, title: &str, album_id: &str, album: &str, artist: &str
         channels: Some(2),
         bit_depth: Some(16),
         suffix: "flac".to_owned(),
+        validator: None,
         created: UNIX_EPOCH + Duration::from_secs(1_700_000_000),
     }
 }

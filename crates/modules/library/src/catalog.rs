@@ -7,8 +7,8 @@ use crate::{Library, catalog_extra, media, scan, search, views};
 use timbre_edge_sqlite::rusqlite::{Connection, Params, params};
 use timbre_edge_text::fold;
 use timbre_kernel::catalog::{
-    Album, AlbumDetail, AlbumOrder, Artist, ArtistDetail, Catalog, Genre, Lyrics, MediaSource,
-    OpenedMedia, RandomTracksFilter, ScanStatus, SearchResults, SearchWindows, Track,
+    Album, AlbumDetail, AlbumOrder, Artist, ArtistDetail, Catalog, CatalogSyncPage, Genre, Lyrics,
+    MediaSource, OpenedMedia, RandomTracksFilter, ScanStatus, SearchResults, SearchWindows, Track,
 };
 use timbre_kernel::{Ctx, Fallible, Page, PageRequest, page::Window};
 
@@ -270,6 +270,13 @@ impl Catalog for Library {
             return Err(LibraryFailure::Forbidden.boxed());
         }
         scan::start(ctx, self, full)
+    }
+
+    fn sync_since(&self, ctx: &Ctx, since: u64, limit: usize) -> Fallible<CatalogSyncPage> {
+        crate::sync::check_sync_limit(limit)?;
+        shared_db(ctx)?
+            .get(ctx)?
+            .read_transaction(|sql| crate::sync::sync_since(sql, since, limit))
     }
 }
 

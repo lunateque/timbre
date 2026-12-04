@@ -93,6 +93,7 @@ pub(crate) fn create_playlist(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Resp
                     replace_tracks: Some(&song_ids),
                     add_tracks: &[],
                     remove_indices: &[],
+                    expected_updated_at: None,
                 },
             )?;
             updated.id
@@ -148,6 +149,7 @@ pub(crate) fn update_playlist(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Resp
                 replace_tracks: None,
                 add_tracks: &add_tracks,
                 remove_indices: &remove_indices,
+                expected_updated_at: None,
             },
         )?;
         Ok(Payload::Empty)

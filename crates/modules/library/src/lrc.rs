@@ -171,10 +171,15 @@ pub(crate) fn parse_lrc(text: &str) -> Vec<LyricLine> {
             value.push_str(word);
         }
         let value: Arc<str> = Arc::from(value);
-        let cues: Vec<(u64, Arc<str>)> = words
-            .iter()
-            .map(|&(at, word)| (at, Arc::from(word)))
-            .collect();
+        // Untagged leading text before the first inline `<mm:ss.xx>` cue
+        // inherits the line's start timestamp so `line.words` covers the full
+        // line text.
+        let mut cues: Vec<(u64, Arc<str>)> =
+            Vec::with_capacity(words.len() + usize::from(!words.is_empty() && !prefix.is_empty()));
+        if !words.is_empty() && !prefix.is_empty() {
+            cues.push((base, Arc::from(prefix)));
+        }
+        cues.extend(words.iter().map(|&(at, word)| (at, Arc::from(word))));
         for start in starts {
             if lines.len() >= MAX_LINES || bytes >= MAX_BYTES {
                 break;

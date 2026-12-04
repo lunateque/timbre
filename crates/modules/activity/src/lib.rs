@@ -102,6 +102,7 @@ pub fn register(registry: &mut Registry) -> Fallible {
     registry.provide::<dyn Activity>(module.clone())?;
     registry.provide::<dyn ActivityState>(module)?;
     registry.migration("activity", 1, include_str!("schema.sql"))?;
+    registry.migration("activity", 2, include_str!("sync.sql"))?;
     registry.on::<UserRemoved>(user_removed);
     registry.on::<UserAdded>(user_added);
     Ok(())

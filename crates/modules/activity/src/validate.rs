@@ -22,6 +22,16 @@ pub(crate) const fn kind_code(kind: ItemKind) -> i64 {
     }
 }
 
+/// Decode a stored integer tag from `activity_stars` or `activity_ratings`.
+pub(crate) const fn kind_from_code(code: i64) -> Option<ItemKind> {
+    match code {
+        1 => Some(ItemKind::Track),
+        2 => Some(ItemKind::Album),
+        3 => Some(ItemKind::Artist),
+        _ => None,
+    }
+}
+
 /// Stable short label for structured logs.
 pub(crate) const fn kind_name(kind: ItemKind) -> &'static str {
     match kind {
@@ -65,6 +75,18 @@ pub(crate) fn check_comment(value: Option<&str>) -> Fallible<Option<&str>> {
 pub(crate) fn check_position_ms(value: u64) -> Fallible<i64> {
     i64::try_from(value)
         .map_err(|_| ActivityFailure::InvalidInput("Playback position is out of range.").boxed())
+}
+
+/// Validate a client-supplied scrobble deduplication key (1 to 64 printable
+/// non-whitespace ASCII bytes).
+pub(crate) fn check_op_id(value: &str) -> Fallible<&str> {
+    if value.is_empty() || value.len() > 64 || !value.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
+        return Err(ActivityFailure::InvalidInput(
+            "Scrobble op_id must be 1 to 64 printable ASCII characters without spaces.",
+        )
+        .boxed());
+    }
+    Ok(value)
 }
 
 /// Validate a client-supplied play timestamp against Unix epoch and future skew.

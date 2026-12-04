@@ -173,6 +173,7 @@ impl Media for FakeMedia {
             Ok(Transcoded {
                 mime: "audio/ogg",
                 content_length: Some(128),
+                actual_start: std::time::Duration::ZERO,
                 body: None,
             })
         })

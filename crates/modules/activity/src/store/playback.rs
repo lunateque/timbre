@@ -1,12 +1,14 @@
 //! SQLite queries and mutations for plays, album rankings, queues and bookmarks.
 
-use super::{all, as_i64, exec, optional, u64_col};
+use super::{all, as_i64, exec, optional, sync, u64_col};
 use crate::failures::ActivityFailure;
 use crate::validate::kind_code;
 use timbre_edge_sqlite::failures::query_error;
 use timbre_edge_sqlite::rusqlite::{Connection, params};
 use timbre_kernel::Fallible;
-use timbre_kernel::activity::{AlbumActivityList, AlbumStats, Bookmark, ItemKind, TrackStats};
+use timbre_kernel::activity::{
+    ActivityTombstoneKind, AlbumActivityList, AlbumStats, Bookmark, ItemKind, TrackStats,
+};
 use timbre_kernel::clock::from_unix_millis;
 use timbre_kernel::identity::UserName;
 
@@ -16,15 +18,24 @@ pub(crate) fn record_play(
     track: &str,
     album: Option<&str>,
     at: i64,
-) -> Fallible {
+    op_id: Option<&str>,
+    recorded_at: i64,
+) -> Fallible<bool> {
+    if let Some(op) = op_id
+        && !sync::claim_scrobble_op(sql, user, op, recorded_at)?
+    {
+        return Ok(false);
+    }
+    let seq = sync::next_seq(sql, user)?;
     exec(
         sql,
-        "INSERT INTO activity_track_plays(user,track_id,play_count,last_played) \
-         VALUES(?1,?2,1,?3) \
+        "INSERT INTO activity_track_plays(user,track_id,play_count,last_played,change_seq) \
+         VALUES(?1,?2,1,?3,?4) \
          ON CONFLICT(user,track_id) DO UPDATE SET \
            play_count=CASE WHEN play_count < 9223372036854775807 THEN play_count + 1 ELSE play_count END, \
-           last_played=CASE WHEN excluded.last_played > last_played THEN excluded.last_played ELSE last_played END",
-        params![user.as_str(), track, at],
+           last_played=CASE WHEN excluded.last_played > last_played THEN excluded.last_played ELSE last_played END, \
+           change_seq=excluded.change_seq",
+        params![user.as_str(), track, at, seq],
     )?;
     if let Some(album_id) = album {
         exec(
@@ -37,7 +48,7 @@ pub(crate) fn record_play(
             params![user.as_str(), album_id, at],
         )?;
     }
-    Ok(())
+    Ok(true)
 }
 
 pub(crate) fn track_stats_lookup(
@@ -222,25 +233,31 @@ pub(crate) fn save_queue(
     now: i64,
 ) -> Fallible {
     if tracks.is_empty() {
-        exec(
+        let removed = exec(
             sql,
             "DELETE FROM activity_play_queues WHERE user=?1",
             params![user.as_str()],
         )?;
+        if removed > 0 {
+            sync::record_tombstone(sql, user, ActivityTombstoneKind::PlayQueue, "")?;
+        }
         return Ok(());
     }
     let idx = current_index.map(as_i64);
+    let seq = sync::next_seq(sql, user)?;
     exec(
         sql,
-        "INSERT INTO activity_play_queues(user,current_index,position_ms,changed_by,changed_at) \
-         VALUES(?1,?2,?3,?4,?5) \
+        "INSERT INTO activity_play_queues(user,current_index,position_ms,changed_by,changed_at,change_seq) \
+         VALUES(?1,?2,?3,?4,?5,?6) \
          ON CONFLICT(user) DO UPDATE SET \
            current_index=excluded.current_index, \
            position_ms=excluded.position_ms, \
            changed_by=excluded.changed_by, \
-           changed_at=excluded.changed_at",
-        params![user.as_str(), idx, position_ms, changed_by, now],
+           changed_at=excluded.changed_at, \
+           change_seq=excluded.change_seq",
+        params![user.as_str(), idx, position_ms, changed_by, now, seq],
     )?;
+    sync::clear_tombstone(sql, user, ActivityTombstoneKind::PlayQueue, "")?;
     exec(
         sql,
         "DELETE FROM activity_play_queue_tracks WHERE user=?1",
@@ -308,16 +325,19 @@ pub(crate) fn upsert_bookmark(
             .boxed());
         }
     }
+    let seq = sync::next_seq(sql, user)?;
     exec(
         sql,
-        "INSERT INTO activity_bookmarks(user,track_id,position_ms,comment,created_at,updated_at) \
-         VALUES(?1,?2,?3,?4,?5,?5) \
+        "INSERT INTO activity_bookmarks(user,track_id,position_ms,comment,created_at,updated_at,change_seq) \
+         VALUES(?1,?2,?3,?4,?5,?5,?6) \
          ON CONFLICT(user,track_id) DO UPDATE SET \
            position_ms=excluded.position_ms, \
            comment=excluded.comment, \
-           updated_at=excluded.updated_at",
-        params![user.as_str(), track, position_ms, comment, now],
+           updated_at=excluded.updated_at, \
+           change_seq=excluded.change_seq",
+        params![user.as_str(), track, position_ms, comment, now, seq],
     )?;
+    sync::clear_tombstone(sql, user, ActivityTombstoneKind::Bookmark, track)?;
     Ok(())
 }
 
@@ -330,5 +350,6 @@ pub(crate) fn delete_bookmark(sql: &Connection, user: &UserName, track: &str) ->
     if changed == 0 {
         return Err(ActivityFailure::NotFound("The requested bookmark was not found.").boxed());
     }
+    sync::record_tombstone(sql, user, ActivityTombstoneKind::Bookmark, track)?;
     Ok(())
 }

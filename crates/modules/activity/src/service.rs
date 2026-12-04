@@ -11,8 +11,8 @@ use crate::validate::{check_actor, check_id, kind_name};
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, SystemTime};
 use timbre_kernel::activity::{
-    Activity, AlbumActivityList, AlbumStats, Bookmark, ItemKind, NowPlayingEntry, PlayQueue,
-    RatedItem, SaveBookmark, SavePlayQueue, Scrobble, StarredItem, TrackStats,
+    Activity, ActivitySyncPage, AlbumActivityList, AlbumStats, Bookmark, ItemKind, NowPlayingEntry,
+    PlayQueue, RatedItem, SaveBookmark, SavePlayQueue, Scrobble, StarredItem, TrackStats,
 };
 use timbre_kernel::clock::now_unix_millis;
 use timbre_kernel::directory::Directory;
@@ -365,5 +365,19 @@ impl Activity for ActivityModule {
 
     fn delete_bookmark(&self, ctx: &Ctx, user: &UserName, track: &str) -> Fallible {
         playback::delete_bookmark(ctx, user, track)
+    }
+
+    fn sync_since(
+        &self,
+        ctx: &Ctx,
+        user: &UserName,
+        since: u64,
+        limit: usize,
+    ) -> Fallible<ActivitySyncPage> {
+        check_actor(ctx, user)?;
+        store::sync_read::check_sync_limit(limit)?;
+        shared_db(ctx)?
+            .get(ctx)?
+            .read_transaction(|sql| store::sync_read::sync_since(sql, user, since, limit))
     }
 }

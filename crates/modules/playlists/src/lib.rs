@@ -8,6 +8,8 @@ pub mod failures;
 pub mod log_events;
 mod service;
 mod store;
+mod sync;
+mod sync_read;
 mod validate;
 
 use crate::config::{Settings, shared_db};
@@ -95,6 +97,7 @@ pub fn register(registry: &mut Registry) -> Fallible {
     registry.provide::<dyn Playlists>(module.clone())?;
     registry.provide::<dyn PlaylistsState>(module)?;
     registry.migration("playlists", 1, include_str!("schema.sql"))?;
+    registry.migration("playlists", 2, include_str!("sync.sql"))?;
     registry.on::<UserRemoved>(user_removed);
     registry.on::<UserAdded>(user_added);
     Ok(())

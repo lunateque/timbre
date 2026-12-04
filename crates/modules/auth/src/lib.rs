@@ -26,7 +26,7 @@ pub use keys::ApiKey;
 
 use std::sync::{Arc, OnceLock};
 use timbre_kernel::credential::CredentialKind;
-use timbre_kernel::directory::Directory;
+use timbre_kernel::directory::{DeviceControl, Directory};
 use timbre_kernel::identity::{Permission, UserName};
 use timbre_kernel::{Ctx, Fallible, Port, Registry};
 
@@ -144,6 +144,7 @@ pub fn register(registry: &mut Registry) -> Fallible {
     registry.config_check(configure);
     let auth = Arc::new(Auth::default());
     registry.provide::<dyn Directory>(auth.clone())?;
+    registry.provide::<dyn DeviceControl>(auth.clone())?;
     registry.provide::<dyn AuthState>(auth.clone())?;
     registry.credential_provider(CredentialKind::ApiKey, auth)?;
     registry.migration("auth", 1, include_str!("schema.sql"))?;

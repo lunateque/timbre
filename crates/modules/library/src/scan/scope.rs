@@ -26,8 +26,16 @@ pub(super) fn regroup_scope(
             // folder; that album has to be rewritten with one song less.
             albums.extend(previous_albums(sql, &folders)?);
         }
+        let affected_artists: Vec<i64> = all(
+            sql,
+            "SELECT DISTINCT artist_id FROM library_credits WHERE track_id IN (SELECT id FROM library_tracks WHERE NOT EXISTS(SELECT 1 FROM library_track_paths WHERE track_id=library_tracks.id))",
+            [],
+            |row| row.get(0),
+        )?;
         let gone: Vec<i64> = all(sql, "DELETE FROM library_tracks WHERE NOT EXISTS(SELECT 1 FROM library_track_paths WHERE track_id=library_tracks.id) RETURNING id", [], |row| row.get(0))?;
         crate::search::forget(sql, crate::search::Entity::Track, &gone)?;
+        crate::sync::record_tombstones(sql, timbre_kernel::catalog::CatalogEntityKind::Track, &gone)?;
+        crate::sync::touch_surviving_artists(sql, &affected_artists)?;
         Ok(albums)
     })?;
     Ok(incremental.then(|| crate::albums::Scope {

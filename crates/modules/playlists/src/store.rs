@@ -17,7 +17,7 @@ pub(crate) struct PlaylistRow {
     pub(crate) updated_at: i64,
 }
 
-fn all<T>(
+pub(crate) fn all<T>(
     sql: &Connection,
     query: &str,
     values: impl Params,
@@ -31,7 +31,7 @@ fn all<T>(
         .map_err(query_error)
 }
 
-fn optional<T>(
+pub(crate) fn optional<T>(
     sql: &Connection,
     query: &str,
     values: impl Params,
@@ -44,7 +44,7 @@ fn optional<T>(
         .map_err(query_error)
 }
 
-fn exec(sql: &Connection, query: &str, values: impl Params) -> Fallible<usize> {
+pub(crate) fn exec(sql: &Connection, query: &str, values: impl Params) -> Fallible<usize> {
     sql.prepare_cached(query)
         .map_err(query_error)?
         .execute(values)
@@ -55,7 +55,7 @@ fn as_i64(value: usize) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-fn map_row(row: &Row<'_>) -> timbre_edge_sqlite::rusqlite::Result<PlaylistRow> {
+pub(crate) fn map_row(row: &Row<'_>) -> timbre_edge_sqlite::rusqlite::Result<PlaylistRow> {
     Ok(PlaylistRow {
         id: row.get(0)?,
         owner: row.get(1)?,
@@ -67,7 +67,7 @@ fn map_row(row: &Row<'_>) -> timbre_edge_sqlite::rusqlite::Result<PlaylistRow> {
     })
 }
 
-const COLUMNS: &str = "id,owner,name,comment,public,created_at,updated_at";
+pub(crate) const COLUMNS: &str = "id,owner,name,comment,public,created_at,updated_at";
 
 pub(crate) fn by_id(sql: &Connection, id: &str) -> Fallible<Option<PlaylistRow>> {
     optional(
@@ -198,17 +198,19 @@ pub(crate) fn insert(sql: &Connection, new: NewPlaylist<'_>) -> Fallible {
         )
         .boxed());
     }
+    let seq = crate::sync::next_seq(sql)?;
     exec(
         sql,
-        "INSERT INTO playlists_lists(id,owner,name,comment,public,created_at,updated_at) \
-         VALUES(?1,?2,?3,?4,?5,?6,?6)",
+        "INSERT INTO playlists_lists(id,owner,name,comment,public,created_at,updated_at,change_seq) \
+         VALUES(?1,?2,?3,?4,?5,?6,?6,?7)",
         params![
             new.id,
             new.owner.as_str(),
             new.name,
             new.comment,
             i64::from(new.public),
-            new.now
+            new.now,
+            seq
         ],
     )?;
     write_entries(sql, new.id, 0, new.tracks)
@@ -222,10 +224,11 @@ pub(crate) fn update_header(
     public: bool,
     updated_at: i64,
 ) -> Fallible {
+    let seq = crate::sync::next_seq(sql)?;
     exec(
         sql,
-        "UPDATE playlists_lists SET name=?2,comment=?3,public=?4,updated_at=?5 WHERE id=?1",
-        params![id, name, comment, i64::from(public), updated_at],
+        "UPDATE playlists_lists SET name=?2,comment=?3,public=?4,updated_at=?5,change_seq=?6 WHERE id=?1",
+        params![id, name, comment, i64::from(public), updated_at, seq],
     )?;
     Ok(())
 }
@@ -269,15 +272,23 @@ fn write_entries(sql: &Connection, id: &str, start_pos: i64, tracks: &[&str]) ->
     Ok(())
 }
 
-pub(crate) fn delete_by_id(sql: &Connection, id: &str) -> Fallible {
+pub(crate) fn delete_by_id(sql: &Connection, id: &str, owner: &str, was_public: bool) -> Fallible {
     exec(sql, "DELETE FROM playlists_lists WHERE id=?1", params![id])?;
-    Ok(())
+    crate::sync::record_delete_tombstone(sql, id, owner, was_public)
 }
 
 pub(crate) fn delete_user(sql: &Connection, owner: &UserName) -> Fallible<usize> {
-    exec(
+    let removed: Vec<(String, bool)> = all(
+        sql,
+        "SELECT id, public FROM playlists_lists WHERE owner=?1",
+        params![owner.as_str()],
+        |row| Ok((row.get(0)?, row.get::<_, i64>(1)? != 0)),
+    )?;
+    let count = exec(
         sql,
         "DELETE FROM playlists_lists WHERE owner=?1",
         params![owner.as_str()],
-    )
+    )?;
+    crate::sync::record_user_purge(sql, owner, &removed)?;
+    Ok(count)
 }

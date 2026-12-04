@@ -6,15 +6,16 @@ use std::io::{ErrorKind, Seek, SeekFrom};
 use std::time::Duration;
 
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
-use symphonia::core::errors::{Error as SymError, SeekErrorKind};
+use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::well_known::{FORMAT_ID_ADTS, FORMAT_ID_MP3};
-use symphonia::core::formats::{FormatId, FormatReader, SeekMode, SeekTo};
-use symphonia::core::units::{Time, TimeBase, Timestamp};
+use symphonia::core::formats::{FormatId, FormatReader};
 use timbre_kernel::Fallible;
 
 use crate::failures;
-use crate::scan::duration_to_samples;
-use crate::symphonia_probe::{open_format, resolve_raw_exact, scan_confirmed_raw, ts_to_samples};
+use crate::symphonia_probe::{
+    SeekBudget, SeekPlan, TrackInfo, open_format_capped, resolve_raw_exact, scan_confirmed_raw,
+    seek_format,
+};
 
 const MAX_CONSECUTIVE_DECODE_ERRORS: u32 = 64;
 const MAX_CONSECUTIVE_EMPTY_PACKETS: u32 = 64;
@@ -22,35 +23,102 @@ const MAX_SKIPPED_OTHER_TRACK_PACKETS: u32 = 1024;
 const MAX_PACKETS_PER_READ: u32 = 16_384;
 const MAX_PACKET_DATA_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DECODED_FRAMES: usize = 262_144;
-const MAX_COARSE_DISCARD_SECS: u64 = 10;
-const MAX_UNSEEKABLE_SKIP_SECS: u64 = 30;
 
-/// Metadata probed from a Symphonia container without decoding audio.
+/// Metadata probed from a Symphonia container without allocating a PCM decoder.
 pub(crate) struct SymphoniaProbe {
     pub(crate) sample_rate: u32,
     pub(crate) channels: u8,
     pub(crate) total_samples: Option<u64>,
+    pub(crate) actual_start_sample: u64,
 }
 
-pub(crate) fn probe_symphonia(
+struct OpenedFormat {
+    format: Box<dyn FormatReader>,
+    info: TrackInfo,
+    format_id: FormatId,
+    total_samples: Option<u64>,
+    budget: SeekBudget,
+}
+
+fn open_for_seek(
     file: File,
     container_hint: &str,
     need_exact_samples: bool,
-) -> Fallible<SymphoniaProbe> {
+) -> Fallible<OpenedFormat> {
     let scan_handle = if need_exact_samples {
         Some(file.try_clone().map_err(failures::io)?)
     } else {
         None
     };
-    let (format, info) = open_format(file, container_hint)?;
+    let (mut format, mut info, mut budget) = open_format_capped(file, container_hint)?;
     let format_id = format.format_info().format;
-    drop(format);
-    let total_samples =
-        resolve_raw_exact(format_id, info.num_frames, scan_handle, need_exact_samples)?;
-    Ok(SymphoniaProbe {
-        sample_rate: info.sample_rate,
-        channels: info.channels,
+    let total_samples = if need_exact_samples
+        && matches!(format_id, FORMAT_ID_MP3 | FORMAT_ID_ADTS)
+        && let Some(mut handle) = scan_handle
+    {
+        drop(format);
+        let scanned = scan_confirmed_raw(format_id, info.num_frames, &mut handle)?;
+        handle.seek(SeekFrom::Start(0)).map_err(failures::io)?;
+        let reopened = open_format_capped(handle, container_hint)?;
+        format = reopened.0;
+        info = reopened.1;
+        budget = reopened.2;
+        scanned
+    } else {
+        info.num_frames
+    };
+    Ok(OpenedFormat {
+        format,
+        info,
+        format_id,
         total_samples,
+        budget,
+    })
+}
+
+/// Probe container headers and perform a byte-capped seek to `time_offset`
+/// without allocating a PCM decoder.
+pub(crate) fn probe_symphonia_at_offset(
+    file: File,
+    container_hint: &str,
+    time_offset: Duration,
+    need_exact_samples: bool,
+) -> Fallible<SymphoniaProbe> {
+    if time_offset.is_zero() {
+        let scan_handle = if need_exact_samples {
+            Some(file.try_clone().map_err(failures::io)?)
+        } else {
+            None
+        };
+        let (format, info, _budget) = open_format_capped(file, container_hint)?;
+        let format_id = format.format_info().format;
+        drop(format);
+        let total_samples =
+            resolve_raw_exact(format_id, info.num_frames, scan_handle, need_exact_samples)?;
+        return Ok(SymphoniaProbe {
+            sample_rate: info.sample_rate,
+            channels: info.channels,
+            total_samples,
+            actual_start_sample: 0,
+        });
+    }
+
+    let mut opened = open_for_seek(file, container_hint, need_exact_samples)?;
+    let exact_total = opened.format_id != FORMAT_ID_ADTS || need_exact_samples;
+    let plan = seek_format(
+        opened.format.as_mut(),
+        &opened.budget,
+        opened.format_id,
+        &opened.info,
+        opened.total_samples,
+        exact_total,
+        time_offset,
+    )?;
+    Ok(SymphoniaProbe {
+        sample_rate: opened.info.sample_rate,
+        channels: opened.info.channels,
+        total_samples: opened.total_samples,
+        actual_start_sample: plan.actual_start_sample,
     })
 }
 
@@ -77,49 +145,44 @@ impl SymphoniaFileDecoder {
         time_offset: Duration,
         need_exact_samples: bool,
     ) -> Fallible<Self> {
-        let scan_handle = if need_exact_samples {
-            Some(file.try_clone().map_err(failures::io)?)
+        let mut opened = open_for_seek(file, container_hint, need_exact_samples)?;
+        let plan = if time_offset.is_zero() {
+            SeekPlan {
+                actual_start_sample: 0,
+                discard_remaining: 0,
+                eof: false,
+            }
         } else {
-            None
+            let exact_total = opened.format_id != FORMAT_ID_ADTS || need_exact_samples;
+            seek_format(
+                opened.format.as_mut(),
+                &opened.budget,
+                opened.format_id,
+                &opened.info,
+                opened.total_samples,
+                exact_total,
+                time_offset,
+            )?
         };
-        let (mut format, mut info) = open_format(file, container_hint)?;
-        let format_id = format.format_info().format;
-        let total_samples = if need_exact_samples
-            && matches!(format_id, FORMAT_ID_MP3 | FORMAT_ID_ADTS)
-            && let Some(mut handle) = scan_handle
-        {
-            drop(format);
-            let scanned = scan_confirmed_raw(format_id, info.num_frames, &mut handle)?;
-            handle.seek(SeekFrom::Start(0)).map_err(failures::io)?;
-            let reopened = open_format(handle, container_hint)?;
-            format = reopened.0;
-            info = reopened.1;
-            scanned
-        } else {
-            info.num_frames
-        };
+        opened.budget.release();
+
         let decoder = symphonia::default::get_codecs()
-            .make_audio_decoder(&info.params, &AudioDecoderOptions::default())
+            .make_audio_decoder(&opened.info.params, &AudioDecoderOptions::default())
             .map_err(|e| failures::unsupported(format!("unsupported audio codec: {e}")))?;
 
-        let mut dec = Self {
-            format,
+        Ok(Self {
+            format: opened.format,
             decoder,
-            track_id: info.track_id,
-            sample_rate: info.sample_rate,
-            channels: info.channels,
-            total_samples,
-            actual_start_sample: 0,
-            discard_remaining: 0,
+            track_id: opened.info.track_id,
+            sample_rate: opened.info.sample_rate,
+            channels: opened.info.channels,
+            total_samples: opened.total_samples,
+            actual_start_sample: plan.actual_start_sample,
+            discard_remaining: plan.discard_remaining,
             consecutive_errors: 0,
-            eof: false,
+            eof: plan.eof,
             scratch: Vec::new(),
-        };
-
-        if !time_offset.is_zero() {
-            dec.seek_to(format_id, time_offset, info.time_base, info.start_ts)?;
-        }
-        Ok(dec)
+        })
     }
 
     pub(crate) const fn sample_rate(&self) -> u32 {
@@ -246,74 +309,6 @@ impl SymphoniaFileDecoder {
         if self.consecutive_errors >= MAX_CONSECUTIVE_DECODE_ERRORS {
             return Err(failures::invalid(msg));
         }
-        Ok(())
-    }
-
-    fn seek_to(
-        &mut self,
-        format_id: FormatId,
-        offset: Duration,
-        time_base: Option<TimeBase>,
-        start_ts: Timestamp,
-    ) -> Fallible<()> {
-        let target_sample = duration_to_samples(offset, self.sample_rate)?;
-        // Raw ADTS has no random-access index and only an approximate frame-count guess.
-        if format_id == FORMAT_ID_ADTS {
-            return self.unseekable_skip(offset, target_sample);
-        }
-        if let Some(total) = self.total_samples
-            && target_sample >= total
-        {
-            self.eof = true;
-            self.actual_start_sample = total;
-            return Ok(());
-        }
-
-        let secs_i64 = i64::try_from(offset.as_secs())
-            .map_err(|_| failures::invalid("seek offset exceeds Time seconds range"))?;
-        let seek_time = Time::try_new(secs_i64, offset.subsec_nanos())
-            .ok_or_else(|| failures::invalid("invalid seek time"))?;
-        let seek_req = SeekTo::Time {
-            time: seek_time,
-            track_id: Some(self.track_id),
-        };
-
-        match self.format.seek(SeekMode::Coarse, seek_req) {
-            Ok(sought) => {
-                self.decoder.reset();
-                let landed = ts_to_samples(sought.actual_ts, start_ts, time_base, self.sample_rate);
-                if landed < target_sample {
-                    let max_discard =
-                        MAX_COARSE_DISCARD_SECS.saturating_mul(u64::from(self.sample_rate));
-                    let discard = (target_sample - landed).min(max_discard);
-                    self.discard_remaining = discard;
-                    self.actual_start_sample = landed.saturating_add(discard);
-                } else {
-                    self.discard_remaining = 0;
-                    self.actual_start_sample = landed;
-                }
-                Ok(())
-            }
-            Err(SymError::SeekError(SeekErrorKind::OutOfRange)) => {
-                self.eof = true;
-                self.actual_start_sample = self.total_samples.unwrap_or(target_sample);
-                Ok(())
-            }
-            Err(SymError::SeekError(_) | SymError::Unsupported(_)) => {
-                self.unseekable_skip(offset, target_sample)
-            }
-            Err(err) => Err(failures::invalid(format!("seek failed: {err}"))),
-        }
-    }
-
-    fn unseekable_skip(&mut self, offset: Duration, target_sample: u64) -> Fallible<()> {
-        if offset > Duration::from_secs(MAX_UNSEEKABLE_SKIP_SECS) {
-            return Err(failures::unseekable(
-                "unseekable stream offset exceeds 30 second cap",
-            ));
-        }
-        self.discard_remaining = target_sample;
-        self.actual_start_sample = target_sample;
         Ok(())
     }
 }

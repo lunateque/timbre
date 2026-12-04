@@ -156,6 +156,7 @@ pub(crate) fn scrobble(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> 
                     client,
                     at,
                     submission,
+                    op_id: None,
                 },
             )?;
         }

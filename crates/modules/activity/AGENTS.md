@@ -18,7 +18,19 @@ When `Ctx::principal()` is present, per-user calls enforce that the principal
 matches the target user and reject mismatches with `activity.forbidden`. The
 in-memory now-playing table tracks at most 8 concurrent clients per user and
 evicts oldest entries under per-user or global caps (`activity.now_playing_evicted`).
-Every state change is logged through events in `src/log_events.rs`.
+Every state change is logged through events in `src/log_events.rs`. Per-user
+mutations advance `activity_sync` (tracking `seq`, `tombstone_count`,
+`pruned_through_seq`, and `scrobble_dedup_count` in O(1)), stamp `change_seq`,
+and maintain bounded per-user tombstones in `activity_tombstones` for
+keyset-paginated `Activity::sync_since` (`limit` in `1..=500`; `0` returns
+`400 activity.invalid_input`; non-zero cursors behind `pruned_through_seq` or
+ahead of `latest_seq` return `reset_required`). Unlike `starred`, `bookmarks`,
+and `play_queue`, `Activity::sync_since` returns raw unfiltered stored per-user
+records in one atomic snapshot without cross-checking `Catalog`. Completed
+scrobbles carrying an optional `op_id` (1-64 printable non-whitespace ASCII
+bytes) are deduplicated per user in the bounded `activity_scrobble_dedup` table
+(pruning older keys without evicting the just-claimed key) so replays neither
+double-increment play counts nor republish `Played`.
 
 ```toml
 [activity]
@@ -51,8 +63,8 @@ max_ratings_per_user = 50000    # 1..=500000
 - `activity.invalid_config`: a `[activity]` setting is outside its supported
   range.
 - `activity.invalid_input`: a rating outside `0..=5`, a future scrobble
-  timestamp, an invalid catalog id, client label, comment, `position_ms` or
-  out-of-range queue index.
+  timestamp, an invalid catalog id, `op_id`, client label, comment,
+  `position_ms` or out-of-range queue index.
 - `activity.forbidden`: a present `Ctx::principal()` does not match the target
   user.
 - `activity.not_found`: the target item is absent from a registered catalog, or

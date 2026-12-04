@@ -13,7 +13,7 @@ use timbre_kernel::media::TargetCodec;
 fn run_all(
     file: std::fs::File,
     cfg: &TranscodeConfig,
-) -> Result<(Option<u64>, Vec<u8>, bool), String> {
+) -> Result<(Option<u64>, Duration, Vec<u8>, bool), String> {
     let (probe, mut pipe, first) = TranscodePipeline::open_and_prime(file, cfg, 8192)
         .map_err(|e| e.code().as_str().to_owned())?;
     let mut out = first.bytes;
@@ -27,7 +27,7 @@ fn run_all(
         mismatch |= step.length_mismatch;
         eof = step.eof;
     }
-    Ok((probe.content_length, out, mismatch))
+    Ok((probe.content_length, probe.actual_start, out, mismatch))
 }
 
 fn decode_ogg_opus_pcm(bytes: &[u8]) -> Result<(usize, Vec<f32>), String> {
@@ -60,7 +60,7 @@ fn seek_lands_on_second_half_across_wav_flac_mp3_m4a_and_ogg_opus() {
 
     // Build a 3 s CBR MP3 using our own streaming encoder from the WAV.
     let wav_tmp = support::TempAudio::write("wav", &wav_bytes).unwrap();
-    let (_, mp3_bytes, _) = run_all(
+    let (_, zero_start, mp3_bytes, _) = run_all(
         wav_tmp.open().unwrap(),
         &TranscodeConfig {
             target: TargetCodec::Mp3,
@@ -74,6 +74,7 @@ fn seek_lands_on_second_half_across_wav_flac_mp3_m4a_and_ogg_opus() {
         },
     )
     .unwrap();
+    assert_eq!(zero_start, Duration::ZERO);
 
     let fixtures: [(&str, &str, &str, &[u8]); 5] = [
         ("wav", "wav", "pcm", &wav_bytes),
@@ -95,7 +96,14 @@ fn seek_lands_on_second_half_across_wav_flac_mp3_m4a_and_ogg_opus() {
             container_hint: container.to_owned(),
             codec_hint: codec.to_owned(),
         };
-        let (_, encoded, _) = run_all(tmp.open().unwrap(), &cfg).unwrap();
+        let head = probe_head_only(tmp.open().unwrap(), &cfg).unwrap();
+        let (_, actual_start, encoded, _) = run_all(tmp.open().unwrap(), &cfg).unwrap();
+        assert_eq!(head.actual_start, actual_start, "{ext} HEAD vs GET start");
+        assert!(
+            actual_start >= Duration::from_millis(1_700)
+                && actual_start <= Duration::from_millis(1_900),
+            "{ext} unexpected actual_start: {actual_start:?}"
+        );
         let (ch, pcm) = decode_ogg_opus_pcm(&encoded).unwrap();
         let frames = pcm.len() / ch;
         assert!(
@@ -129,8 +137,10 @@ fn seek_past_eof_emits_valid_empty_stream_matching_head_probe() {
         codec_hint: "pcm".to_owned(),
     };
     let head = probe_head_only(tmp.open().unwrap(), &opus_cfg).unwrap();
-    let (len, bytes, mm) = run_all(tmp.open().unwrap(), &opus_cfg).unwrap();
+    let (len, actual_start, bytes, mm) = run_all(tmp.open().unwrap(), &opus_cfg).unwrap();
     assert!(!mm);
+    assert_eq!(actual_start, Duration::from_secs(1));
+    assert_eq!(head.actual_start, actual_start);
     assert_eq!(len, head.content_length);
     assert_eq!(len, Some(u64::try_from(bytes.len()).unwrap()));
     let mut reader = OggOpusReader::new(Cursor::new(&bytes)).unwrap();
@@ -148,7 +158,7 @@ fn seek_past_eof_emits_valid_empty_stream_matching_head_probe() {
             container_hint: "wav".to_owned(),
             codec_hint: "pcm".to_owned(),
         };
-        let (len, bytes, mm) = run_all(tmp.open().unwrap(), &cfg).unwrap();
+        let (len, _, bytes, mm) = run_all(tmp.open().unwrap(), &cfg).unwrap();
         assert!(!mm);
         assert_eq!(bytes, [] as [u8; 0]);
         if matches!(target, TargetCodec::Mp3) {
@@ -177,7 +187,7 @@ fn lying_container_headers_trigger_exact_length_backstop_without_corruption() {
             container_hint: "wav".to_owned(),
             codec_hint: "pcm".to_owned(),
         };
-        let (declared, bytes, mismatch) = run_all(tmp_short.open().unwrap(), &cfg).unwrap();
+        let (declared, _, bytes, mismatch) = run_all(tmp_short.open().unwrap(), &cfg).unwrap();
         assert!(
             mismatch,
             "{target:?} short lying header must flag length_mismatch"
@@ -215,7 +225,7 @@ fn lying_container_headers_trigger_exact_length_backstop_without_corruption() {
             container_hint: "flac".to_owned(),
             codec_hint: "flac".to_owned(),
         };
-        let (declared, bytes, mismatch) = run_all(tmp_long.open().unwrap(), &cfg).unwrap();
+        let (declared, _, bytes, mismatch) = run_all(tmp_long.open().unwrap(), &cfg).unwrap();
         assert!(
             mismatch,
             "{target:?} over-long lying header must flag length_mismatch"

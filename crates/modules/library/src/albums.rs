@@ -10,7 +10,7 @@ use timbre_edge_sqlite::{Database, json};
 use timbre_edge_tags::{Advisory, Fields};
 use timbre_edge_text::{fold, order_name};
 use timbre_kernel::Fallible;
-use timbre_kernel::catalog::{ExplicitStatus, ItemDate};
+use timbre_kernel::catalog::{CatalogEntityKind, ExplicitStatus, ItemDate};
 use timbre_kernel::clock::now_unix_millis;
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -68,10 +68,19 @@ pub(crate) fn regroup(
         return Ok(false);
     }
     db.write(|sql| {
+        let affected_artists: Vec<i64> = all(
+            sql,
+            "SELECT DISTINCT artist_id FROM library_credits WHERE album_id IN (SELECT id FROM library_albums WHERE NOT EXISTS(SELECT 1 FROM library_tracks WHERE album_id=library_albums.id))",
+            [],
+            |row| row.get(0),
+        )?;
         let albums = all(sql, "DELETE FROM library_albums WHERE NOT EXISTS(SELECT 1 FROM library_tracks WHERE album_id=library_albums.id) RETURNING id", [], |row| row.get(0))?;
         crate::search::forget(sql, crate::search::Entity::Album, &albums)?;
+        crate::sync::record_tombstones(sql, CatalogEntityKind::Album, &albums)?;
         let artists = all(sql, "DELETE FROM library_artists WHERE NOT EXISTS(SELECT 1 FROM library_credits WHERE artist_id=library_artists.id) RETURNING id", [], |row| row.get(0))?;
         crate::search::forget(sql, crate::search::Entity::Artist, &artists)?;
+        crate::sync::record_tombstones(sql, CatalogEntityKind::Artist, &artists)?;
+        crate::sync::touch_surviving_artists(sql, &affected_artists)?;
         exec(sql, "DELETE FROM library_art WHERE NOT EXISTS(SELECT 1 FROM library_folder_art WHERE hash=library_art.hash) AND NOT EXISTS(SELECT 1 FROM library_tracks WHERE art_hash=library_art.hash)", [])?;
         if incremental { Ok(()) } else { crate::search::index(sql) }
     })?;
@@ -150,9 +159,10 @@ fn write(
         .and_then(item_date)
         .map(|date| date.year);
     let count = i64::try_from(group.songs.len()).unwrap_or(i64::MAX);
+    let seq = crate::sync::next_seq(sql)?;
     let album: i64 = one(
         sql,
-        "INSERT INTO library_albums(album_key,key_source,raw_group,name,order_name,artist_order,display_artist,release_id,release_group_id,version,compilation,year,mature_metadata,song_count,duration_ms,created,folded_name,folded_artist) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18) ON CONFLICT(album_key) DO UPDATE SET key_source=excluded.key_source,raw_group=excluded.raw_group,name=excluded.name,order_name=excluded.order_name,artist_order=excluded.artist_order,display_artist=excluded.display_artist,release_id=excluded.release_id,release_group_id=excluded.release_group_id,version=excluded.version,compilation=excluded.compilation,year=excluded.year,mature_metadata=excluded.mature_metadata,song_count=excluded.song_count,duration_ms=excluded.duration_ms,folded_name=excluded.folded_name,folded_artist=excluded.folded_artist RETURNING id",
+        "INSERT INTO library_albums(album_key,key_source,raw_group,name,order_name,artist_order,display_artist,release_id,release_group_id,version,compilation,year,mature_metadata,song_count,duration_ms,created,folded_name,folded_artist,change_seq) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19) ON CONFLICT(album_key) DO UPDATE SET key_source=excluded.key_source,raw_group=excluded.raw_group,name=excluded.name,order_name=excluded.order_name,artist_order=excluded.artist_order,display_artist=excluded.display_artist,release_id=excluded.release_id,release_group_id=excluded.release_group_id,version=excluded.version,compilation=excluded.compilation,year=excluded.year,mature_metadata=excluded.mature_metadata,song_count=excluded.song_count,duration_ms=excluded.duration_ms,folded_name=excluded.folded_name,folded_artist=excluded.folded_artist,change_seq=excluded.change_seq RETURNING id",
         params![
             key,
             group.raw.source(),
@@ -171,17 +181,14 @@ fn write(
             millis,
             timestamp,
             fold(&name),
-            fold(&display_artist)
+            fold(&display_artist),
+            seq
         ],
         |row| row.get(0),
     )?;
+    crate::sync::clear_tombstone(sql, CatalogEntityKind::Album, album)?;
     let art_id = write_cover(sql, album, group)?;
-    exec(
-        sql,
-        "DELETE FROM library_credits WHERE album_id=?1",
-        [album],
-    )?;
-    credits::write(sql, None, Some(album), &album_credits)?;
+    credits::replace(sql, None, Some(album), &album_credits)?;
     for (song, overridden) in &group.songs {
         update_song(
             sql,
@@ -253,11 +260,13 @@ fn update_song(
     override_key: Option<&group::Raw>,
     settings: &Settings,
 ) -> Fallible {
+    let seq = crate::sync::next_seq(sql)?;
     exec(
         sql,
-        "UPDATE library_tracks SET album_id=?1,disc=?2,cover_art=?3 WHERE id=?4",
-        params![album, song.disc(), art, song.id],
+        "UPDATE library_tracks SET album_id=?1,disc=?2,cover_art=?3,change_seq=?4 WHERE id=?5",
+        params![album, song.disc(), art, seq, song.id],
     )?;
+    crate::sync::clear_tombstone(sql, CatalogEntityKind::Track, song.id)?;
     exec(
         sql,
         "DELETE FROM library_diagnostics WHERE track_id=?1 AND kind='overridden_key'",
@@ -270,13 +279,8 @@ fn update_song(
             params![song.id, json::encode(lost)?],
         )?;
     }
-    exec(
-        sql,
-        "DELETE FROM library_credits WHERE track_id=?1",
-        [song.id],
-    )?;
     let credits = credits::tracks(&song.source.fields, settings);
-    crate::credits::write(sql, Some(song.id), None, &credits)?;
+    crate::credits::replace(sql, Some(song.id), None, &credits)?;
     exec(
         sql,
         "DELETE FROM library_track_genres WHERE track_id=?1",

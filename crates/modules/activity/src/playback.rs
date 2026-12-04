@@ -7,7 +7,8 @@ use crate::filter::live_ids;
 use crate::log_events;
 use crate::store::playback as db;
 use crate::validate::{
-    check_actor, check_client, check_comment, check_id, check_position_ms, check_scrobble_time,
+    check_actor, check_client, check_comment, check_id, check_op_id, check_position_ms,
+    check_scrobble_time,
 };
 use std::time::{Duration, SystemTime};
 use timbre_kernel::activity::{ItemKind, PlayQueue, SaveBookmark, SavePlayQueue, Scrobble};
@@ -26,6 +27,7 @@ pub(crate) fn scrobble(
     check_actor(ctx, user)?;
     let raw_track = check_id(entry.track)?;
     let client = check_client(entry.client)?;
+    let op_id = entry.op_id.map(check_op_id).transpose()?;
     let now = SystemTime::now();
     // Resolve against the catalog outside any SQLite write lock so a missing
     // track never records a bogus play or publishes `Played`, and always store
@@ -49,9 +51,21 @@ pub(crate) fn scrobble(
             None => now,
         };
         let at_ms = unix_millis(at);
-        shared_db(ctx)?
-            .get(ctx)?
-            .write(|sql| db::record_play(sql, user, &track_id, album_id.as_deref(), at_ms))?;
+        let recorded_at = unix_millis(now);
+        let recorded = shared_db(ctx)?.get(ctx)?.write(|sql| {
+            db::record_play(
+                sql,
+                user,
+                &track_id,
+                album_id.as_deref(),
+                at_ms,
+                op_id,
+                recorded_at,
+            )
+        })?;
+        if !recorded {
+            return Ok(());
+        }
         module.now_playing.clear_completed(user, client, &track_id);
         log!(
             ctx,

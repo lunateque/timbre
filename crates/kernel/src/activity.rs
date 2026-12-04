@@ -6,6 +6,10 @@
 //! albums or artists by skipping stale ids on read when a
 //! [`Catalog`](crate::catalog::Catalog) port is registered.
 
+mod sync;
+
+pub use sync::*;
+
 use crate::identity::UserName;
 use crate::page::{Page, PageRequest};
 use crate::{Ctx, Fallible, Port};
@@ -109,6 +113,11 @@ pub struct Scrobble<'a> {
     /// `true` records a play and publishes [`Played`](crate::signals::Played);
     /// `false` updates in-memory now-playing state only.
     pub submission: bool,
+    /// Optional client-generated idempotency key (1 to 64 printable
+    /// non-whitespace ASCII bytes). Repeated submissions with the same
+    /// `(user, op_id)` succeed as a no-op without incrementing play counts or
+    /// publishing [`Played`](crate::signals::Played).
+    pub op_id: Option<&'a str>,
 }
 
 /// A user's saved playback queue.
@@ -353,4 +362,24 @@ pub trait Activity: Port {
     /// Returns a failure if `track` is invalid, the bookmark does not exist,
     /// the principal does not match `user`, or storage fails.
     fn delete_bookmark(&self, ctx: &Ctx, user: &UserName, track: &str) -> Fallible;
+
+    /// Keyset-paginated per-user activity changes strictly after `since`,
+    /// capped at `limit` (`1..=MAX_PAGE_LIMIT`) total items across stars,
+    /// ratings, track plays, bookmarks, play queue, and tombstones.
+    ///
+    /// Unlike `starred`, `bookmarks` and `play_queue`, this returns raw stored
+    /// per-user records in one atomic snapshot without filtering vanished
+    /// catalog ids; syncing clients reconcile removals via catalog tombstones.
+    ///
+    /// # Errors
+    /// Returns a failure if `limit` is `0` (`400`), exceeds
+    /// [`MAX_PAGE_LIMIT`](crate::MAX_PAGE_LIMIT) (`kernel.page_too_large`), a
+    /// present principal does not match `user`, or storage fails.
+    fn sync_since(
+        &self,
+        ctx: &Ctx,
+        user: &UserName,
+        since: u64,
+        limit: usize,
+    ) -> Fallible<ActivitySyncPage>;
 }

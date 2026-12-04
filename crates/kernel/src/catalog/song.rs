@@ -95,6 +95,11 @@ pub struct Track {
     pub bit_depth: Option<u8>,
     /// Filename extension of the indexed source.
     pub suffix: String,
+    /// Deterministic lowercase hex catalog cache validator derived from the
+    /// scanned source file's modification time and size, when known. Distinct
+    /// from the live HTTP `ETag` ([`AssetMeta::validator`](crate::media::AssetMeta::validator)),
+    /// which hashes open file-descriptor metadata.
+    pub validator: Option<String>,
     /// Time when the track was first indexed.
     pub created: SystemTime,
 }

@@ -8,6 +8,8 @@ pub const INVALID_CONFIG: FailureCode = FailureCode::new("auth.invalid_config");
 pub const STORED_USER_INVALID: FailureCode = FailureCode::new("auth.stored_user_invalid");
 /// The named user or device does not exist.
 pub const NOT_FOUND: FailureCode = FailureCode::new("auth.not_found");
+/// The caller is not permitted to act on that user's devices.
+pub const FORBIDDEN: FailureCode = FailureCode::new("auth.forbidden");
 /// A user with that name already exists.
 pub const EXISTS: FailureCode = FailureCode::new("auth.exists");
 /// The permission is not declared by any registered module.
@@ -29,6 +31,8 @@ pub enum AuthFailure {
         /// The value that was looked up, only for logs.
         value: String,
     },
+    /// The caller tried to manage another user's device without admin permission.
+    Forbidden,
     /// The name is taken.
     Exists(String),
     /// No registered module declares this permission, so granting it would
@@ -52,6 +56,7 @@ impl Failure for AuthFailure {
             Self::InvalidConfig(_) => INVALID_CONFIG,
             Self::StoredUserInvalid(_) => STORED_USER_INVALID,
             Self::NotFound { .. } => NOT_FOUND,
+            Self::Forbidden => FORBIDDEN,
             Self::Exists(_) => EXISTS,
             Self::UnknownPermission(_) => UNKNOWN_PERMISSION,
             Self::NotConfigured => NOT_CONFIGURED,
@@ -61,6 +66,7 @@ impl Failure for AuthFailure {
     fn status(&self) -> u16 {
         match self {
             Self::NotFound { .. } => 404,
+            Self::Forbidden => 403,
             Self::Exists(_) => 409,
             Self::NotConfigured => 503,
             Self::StoredUserInvalid(_) => 500,
@@ -74,6 +80,7 @@ impl Failure for AuthFailure {
             Self::StoredUserInvalid(_) => "The stored user name is invalid.",
             Self::NotFound { kind: "user", .. } => "The user does not exist.",
             Self::NotFound { .. } => "The device does not exist.",
+            Self::Forbidden => "You may only revoke your own devices.",
             Self::Exists(_) => "The user already exists.",
             Self::UnknownPermission(_) => "No registered module declares that permission.",
             Self::NotConfigured => "The server is not configured for users.",

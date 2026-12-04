@@ -45,15 +45,22 @@ plus the `AccessDenied` signal.
 
 ## Ports
 
-`Catalog`, `Artwork`, `LibraryTree`, `Folders`, `Directory`, `Activity`,
-`Playlists` and `Media` describe the music catalog (including containment-verified
-`Catalog::open_media`), art, scanned directory tree, visible folder browsing,
-account/device listing and single-device profile lookup (`Directory::device`,
-carrying `StreamProfile` / `StreamFormat`), per-user listening activity,
-user-owned playlists and protocol-agnostic audio delivery/transcoding
-(`TargetCodec::parse`) respectively. `Identity` and `Principal` also carry the
-authenticating `device` id (`Principal::device()`) when a credential belongs to
-one.
+`Catalog`, `Artwork`, `LibraryTree`, `Folders`, `Directory`, `DeviceControl`,
+`Activity`, `Playlists` and `Media` describe the music catalog (including
+containment-verified `Catalog::open_media`, `Track.validator`, and keyset
+delta sync `Catalog::sync_since`), art, scanned directory tree, visible folder
+browsing, account/device listing and single-device profile lookup
+(`Directory::device`, carrying `StreamProfile` / `StreamFormat`), narrow
+fail-closed device revocation (`DeviceControl::revoke_device`), per-user
+listening activity (including idempotent `Scrobble.op_id` and unfiltered
+`Activity::sync_since`), user-owned playlists (including
+`UpdatePlaylist.expected_updated_at` and `Playlists::sync_since`) and
+protocol-agnostic audio delivery/transcoding (`TargetCodec::parse`,
+`Transcoded.actual_start`) respectively. All three `sync_since` methods accept
+`limit` in `1..=MAX_PAGE_LIMIT` (refusing `0` with `400`) and expose
+`reset_required` when a non-zero cursor has fallen behind pruned tombstones or
+exceeds `latest_seq`. `Identity` and `Principal` also carry the authenticating
+`device` id (`Principal::device()`) when a credential belongs to one.
 Consumers must tolerate a port's absence. The host
 installs shared runtime resources at `Registry::finish_with_resources`;
 modules can read them with `Ctx::resource` but cannot register resources.

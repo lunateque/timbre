@@ -12,8 +12,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use timbre_edge_config::Config;
 use timbre_edge_sqlite::SharedDatabase;
 use timbre_kernel::catalog::{
-    Album, AlbumDetail, AlbumOrder, Artist, ArtistDetail, Catalog, Genre, Lyrics, MediaSource,
-    OpenedMedia, ReplayGain, ScanStatus, SearchResults, SearchWindows, Track,
+    Album, AlbumDetail, AlbumOrder, Artist, ArtistDetail, Catalog, CatalogSyncPage, Genre, Lyrics,
+    MediaSource, OpenedMedia, ReplayGain, ScanStatus, SearchResults, SearchWindows, Track,
 };
 use timbre_kernel::identity::UserName;
 use timbre_kernel::page::{Page, PageRequest, Window};
@@ -75,6 +75,7 @@ fn stub_track(id: &str, duration: Duration) -> Track {
         channels: None,
         bit_depth: None,
         suffix: "flac".to_owned(),
+        validator: None,
         created: UNIX_EPOCH,
     }
 }
@@ -158,6 +159,9 @@ impl Catalog for FakeCatalog {
     fn start_scan(&self, _: &Ctx, _: bool) -> Fallible<ScanStatus> {
         unreachable!()
     }
+    fn sync_since(&self, _: &Ctx, _: u64, _: usize) -> Fallible<CatalogSyncPage> {
+        unreachable!()
+    }
 }
 
 pub(crate) struct Harness {
@@ -174,6 +178,15 @@ impl Drop for Harness {
 
 impl Harness {
     pub(crate) fn try_new(tag: &str, toml: &str, with_catalog: bool) -> Fallible<Self> {
+        Self::try_new_with_db(tag, toml, with_catalog, |_| {})
+    }
+
+    pub(crate) fn try_new_with_db(
+        tag: &str,
+        toml: &str,
+        with_catalog: bool,
+        seed_db: impl FnOnce(&std::path::Path),
+    ) -> Fallible<Self> {
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir =
@@ -181,13 +194,12 @@ impl Harness {
         std::fs::create_dir_all(&dir).unwrap();
         let cfg = dir.join("timbre.toml");
         std::fs::write(&cfg, toml).unwrap();
+        let db_path = dir.join("timbre.db");
+        seed_db(&db_path);
         let resources = Resources::new()
             .with(Arc::new(Config::load(Some(&cfg)).unwrap()))
             .unwrap()
-            .with(Arc::new(SharedDatabase::new(
-                dir.join("timbre.db"),
-                |_, _| Ok(()),
-            )))
+            .with(Arc::new(SharedDatabase::new(db_path, |_, _| Ok(()))))
             .unwrap();
         let mut registry = Registry::new()
             .module("playlists", timbre_playlists::register)

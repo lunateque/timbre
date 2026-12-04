@@ -1,13 +1,15 @@
 //! SQLite queries and transactions for stars, ratings and user cleanup.
 
 pub(crate) mod playback;
+pub(crate) mod sync;
+pub(crate) mod sync_read;
 
 use crate::failures::ActivityFailure;
 use crate::validate::kind_code;
 use timbre_edge_sqlite::failures::query_error;
 use timbre_edge_sqlite::rusqlite::{Connection, OptionalExtension as _, Params, Row, params};
 use timbre_kernel::Fallible;
-use timbre_kernel::activity::{ItemKind, RatedItem, StarredItem};
+use timbre_kernel::activity::{ActivityTombstoneKind, ItemKind, RatedItem, StarredItem};
 use timbre_kernel::clock::from_unix_millis;
 use timbre_kernel::identity::UserName;
 
@@ -96,12 +98,17 @@ pub(crate) fn star_many(
             )
             .boxed());
         }
-        inserted += exec(
+        let seq = sync::next_seq(sql, user)?;
+        let changed = exec(
             sql,
-            "INSERT OR IGNORE INTO activity_stars(user,kind,item_id,starred_at) VALUES(?1,?2,?3,?4)",
-            params![user.as_str(), code, id.as_str(), now],
+            "INSERT OR IGNORE INTO activity_stars(user,kind,item_id,starred_at,change_seq) VALUES(?1,?2,?3,?4,?5)",
+            params![user.as_str(), code, id.as_str(), now, seq],
         )?;
-        existing += 1;
+        if changed > 0 {
+            sync::clear_tombstone(sql, user, ActivityTombstoneKind::Star(kind), id)?;
+            inserted += changed;
+            existing += 1;
+        }
     }
     Ok(inserted)
 }
@@ -113,13 +120,26 @@ pub(crate) fn unstar_many(
     ids: &[&str],
 ) -> Fallible<usize> {
     let mut removed = 0usize;
+    let mut last_tombstone_count: Option<u64> = None;
     let code = kind_code(kind);
     for &id in ids {
-        removed += exec(
+        let changed = exec(
             sql,
             "DELETE FROM activity_stars WHERE user=?1 AND kind=?2 AND item_id=?3",
             params![user.as_str(), code, id],
         )?;
+        if changed > 0 {
+            last_tombstone_count = Some(sync::record_tombstone_unpruned(
+                sql,
+                user,
+                ActivityTombstoneKind::Star(kind),
+                id,
+            )?);
+            removed += changed;
+        }
+    }
+    if let Some(count) = last_tombstone_count {
+        sync::prune_tombstones(sql, user, count)?;
     }
     Ok(removed)
 }
@@ -185,11 +205,14 @@ pub(crate) fn set_rating(
 ) -> Fallible {
     let code = kind_code(kind);
     if rating == 0 {
-        exec(
+        let changed = exec(
             sql,
             "DELETE FROM activity_ratings WHERE user=?1 AND kind=?2 AND item_id=?3",
             params![user.as_str(), code, id],
         )?;
+        if changed > 0 {
+            sync::record_tombstone(sql, user, ActivityTombstoneKind::Rating(kind), id)?;
+        }
         return Ok(());
     }
     let already = optional(
@@ -212,13 +235,16 @@ pub(crate) fn set_rating(
             .boxed());
         }
     }
+    let seq = sync::next_seq(sql, user)?;
     exec(
         sql,
-        "INSERT INTO activity_ratings(user,kind,item_id,rating,updated_at) \
-         VALUES(?1,?2,?3,?4,?5) \
-         ON CONFLICT(user,kind,item_id) DO UPDATE SET rating=excluded.rating,updated_at=excluded.updated_at",
-        params![user.as_str(), code, id, i64::from(rating), now],
+        "INSERT INTO activity_ratings(user,kind,item_id,rating,updated_at,change_seq) \
+         VALUES(?1,?2,?3,?4,?5,?6) \
+         ON CONFLICT(user,kind,item_id) DO UPDATE SET \
+           rating=excluded.rating,updated_at=excluded.updated_at,change_seq=excluded.change_seq",
+        params![user.as_str(), code, id, i64::from(rating), now, seq],
     )?;
+    sync::clear_tombstone(sql, user, ActivityTombstoneKind::Rating(kind), id)?;
     Ok(())
 }
 
@@ -290,6 +316,21 @@ pub(crate) fn delete_user(sql: &Connection, user: &UserName) -> Fallible<usize> 
     rows += exec(
         sql,
         "DELETE FROM activity_bookmarks WHERE user=?1",
+        params![name],
+    )?;
+    exec(
+        sql,
+        "DELETE FROM activity_tombstones WHERE user=?1",
+        params![name],
+    )?;
+    exec(
+        sql,
+        "DELETE FROM activity_scrobble_dedup WHERE user=?1",
+        params![name],
+    )?;
+    exec(
+        sql,
+        "DELETE FROM activity_sync WHERE user=?1",
         params![name],
     )?;
     Ok(rows)

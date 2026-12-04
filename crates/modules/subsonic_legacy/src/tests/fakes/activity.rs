@@ -198,4 +198,14 @@ impl Activity for FakeActivity {
     fn delete_bookmark(&self, _ctx: &Ctx, _user: &UserName, _track: &str) -> Fallible {
         Ok(())
     }
+
+    fn sync_since(
+        &self,
+        _ctx: &Ctx,
+        _user: &UserName,
+        _since: u64,
+        _limit: usize,
+    ) -> Fallible<timbre_kernel::activity::ActivitySyncPage> {
+        unreachable!()
+    }
 }
