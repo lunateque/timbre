@@ -2,7 +2,7 @@ use super::slice_page;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use timbre_kernel::directory::{Directory, DirectoryDevice, DirectoryUser};
+use timbre_kernel::directory::{Directory, DirectoryDevice, DirectoryUser, StreamProfile};
 use timbre_kernel::identity::{Permission, UserName};
 use timbre_kernel::{Ctx, Fallible, Page, PageRequest, Port};
 
@@ -62,6 +62,7 @@ impl FakeDirectory {
                 last_used: None,
                 last_client: None,
                 expires,
+                stream: StreamProfile::default(),
             });
     }
 
@@ -124,5 +125,10 @@ impl Directory for FakeDirectory {
             }
         }
         Ok(None)
+    }
+
+    fn device(&self, _ctx: &Ctx, device: &str) -> Fallible<Option<DirectoryDevice>> {
+        let devices = self.devices.lock().expect("lock");
+        Ok(devices.values().flatten().find(|d| d.id == device).cloned())
     }
 }

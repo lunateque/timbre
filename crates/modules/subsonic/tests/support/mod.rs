@@ -9,6 +9,7 @@ mod fakes;
 
 use fakes::{FakeActivity, FakeCatalog};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use timbre_edge_config::Config;
@@ -18,7 +19,9 @@ use timbre_kernel::catalog::Catalog;
 use timbre_kernel::credential::{
     Credential, CredentialKind, CredentialProvider, RejectReason, Throttle, Verdict,
 };
-use timbre_kernel::directory::{Directory, DirectoryDevice, DirectoryUser};
+use timbre_kernel::directory::{
+    Directory, DirectoryDevice, DirectoryUser, StreamFormat, StreamProfile,
+};
 use timbre_kernel::http::{Body, Method, Request, Response};
 use timbre_kernel::identity::{Identity, Permission, UserName};
 use timbre_kernel::media::{
@@ -32,6 +35,7 @@ use timbre_kernel::{
     BoxFuture, Ctx, Fallible, Format, Kernel, LogFilter, Logger, Port, Registry, Resources,
     ThreadRuntime, block_on,
 };
+use timbre_subsonic::failures::SubsonicFailure;
 
 struct FakeAuth;
 impl CredentialProvider for FakeAuth {
@@ -41,14 +45,22 @@ impl CredentialProvider for FakeAuth {
                 "alice_key" => Verdict::Recognized(Identity {
                     user: UserName::normalize("alice").unwrap(),
                     permissions: vec![timbre_edge_subsonic::LISTEN],
+                    device: None,
                 }),
                 "admin_key" => Verdict::Recognized(Identity {
                     user: UserName::normalize("admin").unwrap(),
                     permissions: vec![timbre_edge_subsonic::LISTEN, Permission::new("test.admin")],
+                    device: None,
+                }),
+                "phone_key" | "car_key" | "tablet_key" => Verdict::Recognized(Identity {
+                    user: UserName::normalize("alice").unwrap(),
+                    permissions: vec![timbre_edge_subsonic::LISTEN],
+                    device: Some(format!("dev-{}", secret.expose().trim_end_matches("_key"))),
                 }),
                 "nolisten_key" => Verdict::Recognized(Identity {
                     user: UserName::normalize("bob").unwrap(),
                     permissions: Vec::new(),
+                    device: None,
                 }),
                 _ => Verdict::Rejected(RejectReason::Invalid, None),
             },
@@ -104,6 +116,27 @@ impl Directory for FakeDirectory {
     fn owner_of_device(&self, _: &Ctx, _: &str) -> Fallible<Option<UserName>> {
         Ok(None)
     }
+    fn device(&self, _: &Ctx, id: &str) -> Fallible<Option<DirectoryDevice>> {
+        let (max_bitrate_kbps, format) = match id {
+            "dev-phone" => (Some(192), Some(StreamFormat::Transcode(TargetCodec::Aac))),
+            "dev-car" => (None, Some(StreamFormat::Raw)),
+            "dev-tablet" => (Some(1000), None),
+            _ => return Ok(None),
+        };
+        Ok(Some(DirectoryDevice {
+            id: id.to_owned(),
+            key_prefix: String::new(),
+            label: id.to_owned(),
+            created: UNIX_EPOCH,
+            last_used: None,
+            last_client: None,
+            expires: None,
+            stream: StreamProfile {
+                max_bitrate_kbps,
+                format,
+            },
+        }))
+    }
 }
 
 fn dir_user(name: &str, admin: bool) -> DirectoryUser {
@@ -115,14 +148,27 @@ fn dir_user(name: &str, admin: bool) -> DirectoryUser {
     }
 }
 
-struct FakeMedia(Mutex<Vec<TranscodeRequest>>);
+/// How `stream` served a request: the source file or a transcode at a codec
+/// and bitrate cap.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Served {
+    Original,
+    Transcode(TargetCodec, Option<u32>),
+}
+
+pub(crate) struct FakeMedia(Mutex<Vec<Served>>);
 impl Port for FakeMedia {}
 impl Media for FakeMedia {
     fn open(&self, _: &Ctx, _: &str) -> BoxFuture<Fallible<Box<dyn Asset>>> {
-        unreachable!()
+        self.0.lock().unwrap().push(Served::Original);
+        // Only the decision matters to these tests, so no file is opened.
+        Box::pin(async { Err(SubsonicFailure::NotConfigured.boxed()) })
     }
     fn transcode(&self, _: &Ctx, req: TranscodeRequest) -> BoxFuture<Fallible<Transcoded>> {
-        self.0.lock().unwrap().push(req);
+        self.0
+            .lock()
+            .unwrap()
+            .push(Served::Transcode(req.codec, req.bitrate_kbps));
         Box::pin(async {
             Ok(Transcoded {
                 mime: "audio/ogg",
@@ -151,13 +197,25 @@ impl Media for FakeMedia {
 }
 
 pub(crate) fn build_kernel(toml: &str, throttled: bool) -> Arc<Kernel> {
+    let kernel = assemble(toml, throttled);
+    kernel.check_config().unwrap();
+    kernel
+}
+
+/// The failure code the config check refuses `toml` with.
+pub(crate) fn config_failure(toml: &str) -> String {
+    let failure = assemble(toml, false).check_config().unwrap_err();
+    failure.code().as_str().to_owned()
+}
+
+fn assemble(toml: &str, throttled: bool) -> Arc<Kernel> {
+    static BUILDS: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
         "timbre-subsonic-beh-{}-{}",
         std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+        // Parallel tests can read the same clock value, and one would load
+        // the other's config.
+        BUILDS.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let cfg = dir.join("timbre.toml");
@@ -175,14 +233,16 @@ pub(crate) fn build_kernel(toml: &str, throttled: bool) -> Arc<Kernel> {
             r.provide::<dyn Directory>(Arc::new(FakeDirectory))?;
             r.provide::<dyn Activity>(Arc::new(FakeActivity))?;
             r.provide::<dyn Catalog>(Arc::new(FakeCatalog))?;
-            r.provide::<dyn Media>(Arc::new(FakeMedia(Mutex::new(Vec::new()))))?;
+            let media = Arc::new(FakeMedia(Mutex::new(Vec::new())));
+            r.provide::<dyn Media>(media.clone())?;
+            r.provide(media)?;
             if throttled {
                 r.throttle(Arc::new(DenyThrottle))?;
             }
             Ok(())
         })
         .unwrap();
-    let kernel = reg.finish_with_resources(
+    reg.finish_with_resources(
         Logger::new(
             LogFilter::default(),
             Format::Json,
@@ -191,9 +251,18 @@ pub(crate) fn build_kernel(toml: &str, throttled: bool) -> Arc<Kernel> {
         ),
         Arc::new(ThreadRuntime::new()),
         resources,
-    );
-    kernel.check_config().unwrap();
-    kernel
+    )
+}
+
+/// What `stream` did with `key` and the client parameters `query`.
+pub(crate) fn served(kernel: &Arc<Kernel>, key: &str, query: &[(&str, &str)]) -> Served {
+    let mut full = vec![("apiKey", key), ("id", "tr-t1")];
+    full.extend_from_slice(query);
+    dispatch_raw(kernel, Method::Get, "/rest/stream", &full, Vec::new());
+    let media = Ctx::root(kernel).ports().get::<FakeMedia>().unwrap();
+    let mut calls = media.0.lock().unwrap();
+    assert_eq!(calls.len(), 1, "one stream request, one media call");
+    calls.pop().unwrap()
 }
 
 pub(crate) fn dispatch_raw(

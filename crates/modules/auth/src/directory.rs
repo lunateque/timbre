@@ -55,6 +55,10 @@ impl Directory for Auth {
             Ok(self.stored_name(ctx, &row.user))
         })
     }
+
+    fn device(&self, ctx: &Ctx, device: &str) -> Fallible<Option<DirectoryDevice>> {
+        read(ctx, |sql| Ok(devices::by_id(sql, device)?.map(listed)))
+    }
 }
 
 fn read<T>(ctx: &Ctx, work: impl FnOnce(&Connection) -> Fallible<T>) -> Fallible<T> {
@@ -111,5 +115,6 @@ fn listed(row: devices::DeviceRow) -> DirectoryDevice {
         last_used: row.last_used.map(from_unix_millis),
         last_client: row.last_client,
         expires: row.expires.map(from_unix_millis),
+        stream: row.stream,
     }
 }

@@ -28,6 +28,7 @@ fn granted(permission: Permission) -> Identity {
     Identity {
         user: user("tester"),
         permissions: vec![permission],
+        device: None,
     }
 }
 
@@ -98,6 +99,7 @@ fn clone_verdict(verdict: &Verdict) -> Verdict {
         Verdict::Recognized(found) => Verdict::Recognized(Identity {
             user: found.user.clone(),
             permissions: found.permissions.clone(),
+            device: found.device.clone(),
         }),
         Verdict::Rejected(reason, detail) => Verdict::Rejected(*reason, *detail),
     }

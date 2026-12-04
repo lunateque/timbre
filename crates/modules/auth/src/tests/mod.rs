@@ -1,5 +1,6 @@
 mod commands;
 mod lastuse;
+mod profile;
 mod provider;
 
 use std::net::{IpAddr, Ipv4Addr};

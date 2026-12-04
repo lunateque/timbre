@@ -209,6 +209,7 @@ fn folder_directory(
                     parent: Some(wire_id.to_owned()),
                     is_dir: true,
                     title: name.to_string_lossy().into_owned(),
+                    cover_art: Some(ids::folder(&cid)),
                     ..ChildWire::default()
                 });
             }

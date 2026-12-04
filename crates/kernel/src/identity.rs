@@ -151,6 +151,9 @@ pub struct Identity {
     pub user: UserName,
     /// The granted permissions; [`Principal::has`] is the check modules make.
     pub permissions: Vec<Permission>,
+    /// The opaque id of the device whose credential was presented, when the
+    /// credential belongs to one. Modules key per-device settings by it.
+    pub device: Option<String>,
 }
 
 /// Who is acting: a sealed record the kernel builds from an [`Identity`]
@@ -159,6 +162,7 @@ pub struct Identity {
 pub struct Principal {
     user: UserName,
     permissions: Vec<Permission>,
+    device: Option<String>,
 }
 
 impl Principal {
@@ -166,6 +170,7 @@ impl Principal {
         Self {
             user: identity.user.clone(),
             permissions: identity.permissions.clone(),
+            device: identity.device.clone(),
         }
     }
 
@@ -173,6 +178,12 @@ impl Principal {
     #[must_use]
     pub fn user(&self) -> &UserName {
         &self.user
+    }
+
+    /// The device whose credential authenticated this principal, if any.
+    #[must_use]
+    pub fn device(&self) -> Option<&str> {
+        self.device.as_deref()
     }
 
     /// Whether this principal holds `permission`.

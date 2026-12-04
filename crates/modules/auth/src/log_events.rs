@@ -14,6 +14,8 @@ pub const PERMISSION_REVOKED: LogEvent = LogEvent::new("auth.permission_revoked"
 pub const DEVICE_ISSUED: LogEvent = LogEvent::new("auth.device_issued");
 /// A device kept its identity and got a new secret.
 pub const DEVICE_REISSUED: LogEvent = LogEvent::new("auth.device_reissued");
+/// A device got a new stream profile.
+pub const DEVICE_UPDATED: LogEvent = LogEvent::new("auth.device_updated");
 /// A device can no longer authenticate.
 pub const DEVICE_REVOKED: LogEvent = LogEvent::new("auth.device_revoked");
 /// A command argument does not have the required shape.

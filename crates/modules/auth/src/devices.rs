@@ -5,6 +5,7 @@ use crate::failures::AuthFailure;
 use crate::store::{all, exec, optional};
 use timbre_edge_crypto::Digest;
 use timbre_edge_sqlite::rusqlite::{Connection, Row, params};
+use timbre_kernel::directory::{StreamFormat, StreamProfile};
 use timbre_kernel::{Fallible, page::Window};
 
 /// A device as the directory and the CLI show it.
@@ -17,10 +18,12 @@ pub(crate) struct DeviceRow {
     pub(crate) expires: Option<i64>,
     pub(crate) last_used: Option<i64>,
     pub(crate) last_client: Option<String>,
+    pub(crate) stream: StreamProfile,
 }
 
 /// What the credential check needs about the device a prefix names.
 pub(crate) struct Candidate {
+    pub(crate) device: String,
     pub(crate) digest: Vec<u8>,
     pub(crate) expires: Option<i64>,
     pub(crate) user: String,
@@ -28,7 +31,8 @@ pub(crate) struct Candidate {
     pub(crate) admin: bool,
 }
 
-const COLUMNS: &str = "d.id,d.prefix,u.name,d.label,d.created,d.expires,d.last_used,d.last_client \
+const COLUMNS: &str = "d.id,d.prefix,u.name,d.label,d.created,d.expires,d.last_used,d.last_client,\
+     d.max_bitrate,d.format \
      FROM auth_devices d JOIN auth_users u ON u.id=d.user_id";
 
 fn device_row(row: &Row<'_>) -> timbre_edge_sqlite::rusqlite::Result<DeviceRow> {
@@ -41,13 +45,22 @@ fn device_row(row: &Row<'_>) -> timbre_edge_sqlite::rusqlite::Result<DeviceRow> 
         expires: row.get(5)?,
         last_used: row.get(6)?,
         last_client: row.get(7)?,
+        stream: StreamProfile {
+            max_bitrate_kbps: row.get(8)?,
+            // Only `device issue` and `device update` write the column, and
+            // both store a label `parse` accepts.
+            format: row
+                .get::<_, Option<String>>(9)?
+                .as_deref()
+                .and_then(StreamFormat::parse),
+        },
     })
 }
 
 pub(crate) fn by_prefix(sql: &Connection, prefix: &str) -> Fallible<Option<Candidate>> {
     optional(
         sql,
-        "SELECT d.digest,d.expires,u.name,u.id,u.admin \
+        "SELECT d.digest,d.expires,u.name,u.id,u.admin,d.id \
          FROM auth_devices d JOIN auth_users u ON u.id=d.user_id WHERE d.prefix=?1",
         params![prefix],
         |row| {
@@ -57,6 +70,7 @@ pub(crate) fn by_prefix(sql: &Connection, prefix: &str) -> Fallible<Option<Candi
                 user: row.get(2)?,
                 user_id: row.get(3)?,
                 admin: row.get::<_, i64>(4)? != 0,
+                device: row.get(5)?,
             })
         },
     )
@@ -126,13 +140,14 @@ pub(crate) struct NewDevice<'a> {
     pub(crate) digest: &'a Digest,
     pub(crate) created: i64,
     pub(crate) expires: Option<i64>,
+    pub(crate) stream: StreamProfile,
 }
 
 pub(crate) fn insert(sql: &Connection, device: NewDevice<'_>) -> Fallible {
     exec(
         sql,
-        "INSERT INTO auth_devices(id,user_id,label,prefix,digest,created,expires) \
-         VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        "INSERT INTO auth_devices(id,user_id,label,prefix,digest,created,expires,max_bitrate,format) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         params![
             device.id,
             device.user,
@@ -140,7 +155,22 @@ pub(crate) fn insert(sql: &Connection, device: NewDevice<'_>) -> Fallible {
             device.prefix,
             device.digest.as_bytes().as_slice(),
             device.created,
-            device.expires
+            device.expires,
+            device.stream.max_bitrate_kbps,
+            device.stream.format.map(StreamFormat::label)
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn set_stream(sql: &Connection, id: &str, stream: StreamProfile) -> Fallible {
+    exec(
+        sql,
+        "UPDATE auth_devices SET max_bitrate=?2,format=?3 WHERE id=?1",
+        params![
+            id,
+            stream.max_bitrate_kbps,
+            stream.format.map(StreamFormat::label)
         ],
     )?;
     Ok(())

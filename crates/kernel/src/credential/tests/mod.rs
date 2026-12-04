@@ -20,6 +20,7 @@ fn identity() -> Identity {
     Identity {
         user: user("tester"),
         permissions: Vec::new(),
+        device: None,
     }
 }
 

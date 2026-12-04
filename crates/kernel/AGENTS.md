@@ -48,8 +48,12 @@ plus the `AccessDenied` signal.
 `Catalog`, `Artwork`, `LibraryTree`, `Folders`, `Directory`, `Activity`,
 `Playlists` and `Media` describe the music catalog (including containment-verified
 `Catalog::open_media`), art, scanned directory tree, visible folder browsing,
-paged account/device listing, per-user listening activity, user-owned playlists
-and protocol-agnostic audio delivery/transcoding respectively.
+account/device listing and single-device profile lookup (`Directory::device`,
+carrying `StreamProfile` / `StreamFormat`), per-user listening activity,
+user-owned playlists and protocol-agnostic audio delivery/transcoding
+(`TargetCodec::parse`) respectively. `Identity` and `Principal` also carry the
+authenticating `device` id (`Principal::device()`) when a credential belongs to
+one.
 Consumers must tolerate a port's absence. The host
 installs shared runtime resources at `Registry::finish_with_resources`;
 modules can read them with `Ctx::resource` but cannot register resources.

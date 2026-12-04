@@ -11,7 +11,7 @@ pub(crate) mod modules;
 use std::fmt::Write as _;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use timbre_edge_config::Config;
@@ -56,6 +56,39 @@ pub(crate) struct FullStack {
 
 impl FullStack {
     pub(crate) fn new(tag: &str) -> Self {
+        Self::with_config(tag, "")
+    }
+
+    /// The default one-track library under `extra` appended to the config.
+    pub(crate) fn with_config(tag: &str, extra: &str) -> Self {
+        Self::build(tag, extra, |music| {
+            let album_dir = music.join("Alpha");
+            fs::create_dir_all(&album_dir).unwrap();
+            fs::write(
+                album_dir.join("track.flac"),
+                include_bytes!("../../../edge/tags/tests/fixtures/tone.flac"),
+            )
+            .unwrap();
+            fs::write(
+                album_dir.join("cover.png"),
+                include_bytes!("../../../edge/tags/tests/fixtures/cover.png"),
+            )
+            .unwrap();
+            fs::write(
+                album_dir.join("track.lrc"),
+                b"[00:01.00] Hello world
+[00:02.00] Second line
+",
+            )
+            .unwrap();
+        })
+    }
+
+    pub(crate) fn with_library(tag: &str, populate: impl FnOnce(&Path)) -> Self {
+        Self::build(tag, "", populate)
+    }
+
+    fn build(tag: &str, extra: &str, populate: impl FnOnce(&Path)) -> Self {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let nonce = hex_encode(&timbre_edge_crypto::random_bytes::<8>().unwrap());
@@ -67,29 +100,14 @@ impl FullStack {
         let music = dir.join("music");
         let data = dir.join("data");
         fs::create_dir_all(&data).unwrap();
-        let album_dir = music.join("Alpha");
-        fs::create_dir_all(&album_dir).unwrap();
-        fs::write(
-            album_dir.join("track.flac"),
-            include_bytes!("../../../edge/tags/tests/fixtures/tone.flac"),
-        )
-        .unwrap();
-        fs::write(
-            album_dir.join("cover.png"),
-            include_bytes!("../../../edge/tags/tests/fixtures/cover.png"),
-        )
-        .unwrap();
-        fs::write(
-            album_dir.join("track.lrc"),
-            b"[00:01.00] Hello world\n[00:02.00] Second line\n",
-        )
-        .unwrap();
+        fs::create_dir_all(&music).unwrap();
+        populate(&music);
 
         let cfg = dir.join("timbre.toml");
         fs::write(
             &cfg,
             format!(
-                "[server]\ndata_dir = '{}'\n[library]\nroots = ['{}']\nscan_on_start = false\nwatch = false\n",
+                "[server]\ndata_dir = '{}'\n[library]\nroots = ['{}']\nscan_on_start = false\nwatch = false\n{extra}",
                 data.display(),
                 music.display()
             ),
@@ -157,6 +175,15 @@ impl FullStack {
             bob_key,
             _dir: TempDir(dir),
         }
+    }
+
+    /// Run a CLI command line; returns the secret it issued, if any.
+    pub(crate) fn command(&self, line: &str) -> Option<String> {
+        let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+        let (handler, rest) = self.kernel.find_command(&args).unwrap();
+        block_on(handler(Ctx::root(&self.kernel).for_cli(), rest)).unwrap();
+        let captured = Ctx::root(&self.kernel).ports().get::<CapturedSecret>()?;
+        captured.0.lock().unwrap().take()
     }
 
     pub(crate) fn has_route(&self, method: Method, path: &str) -> bool {

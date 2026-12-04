@@ -170,6 +170,20 @@ pub enum TargetCodec {
 }
 
 impl TargetCodec {
+    /// The codec a format or container label names, as clients and
+    /// operators spell it, case ignored.
+    #[must_use]
+    pub fn parse(label: &str) -> Option<Self> {
+        [
+            (Self::Opus, ["opus", "ogg"]),
+            (Self::Mp3, ["mp3", "mpeg"]),
+            (Self::Aac, ["aac", "adts"]),
+        ]
+        .into_iter()
+        .find(|(_, names)| names.iter().any(|name| label.eq_ignore_ascii_case(name)))
+        .map(|(codec, _)| codec)
+    }
+
     /// Wire MIME type for transcoded output.
     #[must_use]
     pub const fn mime(self) -> &'static str {

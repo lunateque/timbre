@@ -119,9 +119,11 @@ pub enum Payload {
     Album(Box<AlbumWithSongsWire>),
     /// `getSong`.
     Song(Box<ChildWire>),
+    /// `getArtistInfo` (folder ids accepted).
+    ArtistInfo(ArtistInfo2Wire),
     /// `getArtistInfo2`.
     ArtistInfo2(ArtistInfo2Wire),
-    /// `getAlbumInfo2`.
+    /// `getAlbumInfo` and `getAlbumInfo2`.
     AlbumInfo(AlbumInfoWire),
     /// `getAlbumList2`.
     AlbumList2(AlbumList2Wire),

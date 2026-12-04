@@ -162,15 +162,7 @@ fn labels_too_long(items: &[String]) -> bool {
 /// Map an OpenSubsonic codec/container label to a supported [`TargetCodec`].
 #[must_use]
 pub fn parse_target_codec(label: &str) -> Option<TargetCodec> {
-    if label.eq_ignore_ascii_case("opus") || label.eq_ignore_ascii_case("ogg") {
-        Some(TargetCodec::Opus)
-    } else if label.eq_ignore_ascii_case("mp3") || label.eq_ignore_ascii_case("mpeg") {
-        Some(TargetCodec::Mp3)
-    } else if label.eq_ignore_ascii_case("aac") || label.eq_ignore_ascii_case("adts") {
-        Some(TargetCodec::Aac)
-    } else {
-        None
-    }
+    TargetCodec::parse(label)
 }
 
 /// Convert [`ClientInfoWire`] into kernel [`ClientCapabilities`].

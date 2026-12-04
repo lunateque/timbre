@@ -1,14 +1,15 @@
 //! Binary audio streaming endpoints: `stream` and `download`.
 
+use crate::profile;
 use crate::support::{from_failure, missing, unavailable};
 use std::time::Duration;
 use timbre_edge_byteserve::{ServeOptions, serve_asset, serve_transcoded};
-use timbre_edge_subsonic::client_info::parse_target_codec;
 use timbre_edge_subsonic::error;
 use timbre_edge_subsonic::format::respond_error;
 use timbre_edge_subsonic::ids;
 use timbre_edge_subsonic::params;
 use timbre_kernel::catalog::Catalog;
+use timbre_kernel::directory::{StreamFormat, StreamProfile};
 use timbre_kernel::http::{Method, Request, Response};
 use timbre_kernel::media::{Media, TargetCodec, TranscodeRequest};
 use timbre_kernel::{BoxFuture, Ctx, Fallible};
@@ -29,6 +30,8 @@ pub(crate) fn stream(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
                 "Requested data was not found.",
             ));
         };
+        // Clients send 0 when their user set no limit, so it leaves the cap to
+        // the device and server defaults like an absent parameter does.
         let max_bitrate = match params::opt_u32(&req, "maxBitRate") {
             Ok(Some(0) | None) => None,
             Ok(Some(v)) => Some(v),
@@ -49,26 +52,27 @@ pub(crate) fn stream(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
             }
         };
         let client = params::opt_str(&req, "c").map(str::to_owned);
-        let format_raw = params::opt_str(&req, "format").map(str::to_owned);
-        let force_raw = format_raw
-            .as_deref()
-            .is_some_and(|f| f.eq_ignore_ascii_case("raw"));
-
-        let requested_codec = if force_raw {
-            None
-        } else if let Some(ref fmt) = format_raw {
-            match parse_target_codec(fmt) {
-                Some(codec) => Some(codec),
-                None => {
-                    return Ok(missing(
-                        &ctx,
-                        &req,
-                        "Unsupported `format` parameter for transcoding.",
-                    ));
-                }
+        let format = match params::opt_str(&req, "format").map(StreamFormat::parse) {
+            Some(Some(format)) => Some(format),
+            Some(None) => {
+                return Ok(missing(
+                    &ctx,
+                    &req,
+                    "Unsupported `format` parameter for transcoding.",
+                ));
             }
-        } else {
-            None
+            None => None,
+        };
+        let asked = StreamProfile {
+            max_bitrate_kbps: max_bitrate,
+            format,
+        };
+        let wanted = profile::effective(&ctx, asked).await;
+        let max_bitrate = wanted.max_bitrate_kbps;
+        let force_raw = wanted.format == Some(StreamFormat::Raw);
+        let requested_codec = match wanted.format {
+            Some(StreamFormat::Transcode(codec)) => Some(codec),
+            Some(StreamFormat::Raw) | None => None,
         };
 
         let should_transcode = if force_raw && time_offset_secs == 0 {

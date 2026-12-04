@@ -2,7 +2,7 @@
 //! validation, private-playlist authorization, and fast-fail concurrency cap.
 
 use crate::failures::SubsonicFailure;
-use crate::support::{actor, from_failure, missing, try_acquire_art_permit, unavailable};
+use crate::support::{actor, from_failure, missing, settings, try_acquire_art_permit, unavailable};
 use std::io::Read as _;
 use timbre_edge_subsonic::error;
 use timbre_edge_subsonic::format::{respond_error, respond_error_status};
@@ -10,15 +10,15 @@ use timbre_edge_subsonic::ids::{self, EntityRef};
 use timbre_edge_subsonic::params;
 use timbre_kernel::artwork::{Artwork, ImageBody};
 use timbre_kernel::catalog::Catalog;
+use timbre_kernel::folders::{Folders, Versioned};
 use timbre_kernel::http::{Body, Method, Request, Response};
 use timbre_kernel::identity::UserName;
+use timbre_kernel::library_tree::{FolderEntry, LibraryFile};
 use timbre_kernel::playlists::Playlists;
-use timbre_kernel::{BoxFuture, Ctx, Fallible, PageRequest};
+use timbre_kernel::{BoxFuture, Ctx, Fallible, MAX_PAGE_LIMIT, PageRequest};
 
 /// Upper bound on artwork bytes read from a cached thumbnail file handle.
 const MAX_ART_BYTES: u64 = 32 * 1024 * 1024;
-/// Upper bound on requested cover-art thumbnail dimension (pixels).
-const MAX_COVER_ART_SIZE: u32 = 2048;
 
 pub(crate) fn get_cover_art(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
     Box::pin(async move {
@@ -31,13 +31,13 @@ pub(crate) fn get_cover_art(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Respon
         let Ok(size) = params::opt_u32(&req, "size") else {
             return Ok(missing(&ctx, &req, "Invalid `size` parameter."));
         };
-        if size.is_some_and(|s| s == 0 || s > MAX_COVER_ART_SIZE) {
-            return Ok(missing(
-                &ctx,
-                &req,
-                "Parameter `size` must be between 1 and 2048.",
-            ));
+        if size == Some(0) {
+            return Ok(missing(&ctx, &req, "Parameter `size` must be positive."));
         }
+        // Ultrasonic asks 2400 for its full-screen player. Thumbnails never
+        // upscale, so a clamped request costs what the cap itself does.
+        let cap = settings(&ctx).max_cover_art_size;
+        let size = size.map(|s| s.min(cap));
         let Some(permit) = try_acquire_art_permit(&ctx) else {
             return Ok(respond_error_status(
                 &ctx,
@@ -216,6 +216,9 @@ fn resolve_art_id(ctx: &Ctx, user: Option<&UserName>, raw_id: &str) -> Result<St
     let Some(catalog) = ctx.ports().get::<dyn Catalog>() else {
         return Err(ArtErr::NotFound);
     };
+    if let Some(folder_id) = ids::parse_folder(raw_id) {
+        return folder_art(ctx, catalog.as_ref(), folder_id);
+    }
     let page = PageRequest {
         limit: 1,
         cursor: None,
@@ -238,6 +241,37 @@ fn resolve_art_id(ctx: &Ctx, user: Option<&UserName>, raw_id: &str) -> Result<St
             .ok_or(ArtErr::NotFound),
         None => Err(ArtErr::NotFound),
     }
+}
+
+/// A folder shows the art of its first audio file, as `getMusicDirectory`
+/// children carry `coverArt=fd-<id>`; a folder of folders has none.
+fn folder_art(ctx: &Ctx, catalog: &dyn Catalog, folder_id: &str) -> Result<String, ArtErr> {
+    let folders = ctx.ports().get::<dyn Folders>().ok_or(ArtErr::NotFound)?;
+    let page = PageRequest {
+        limit: MAX_PAGE_LIMIT,
+        cursor: None,
+    };
+    let Ok(Versioned::Changed { value: folder, .. }) = folders.folder(ctx, folder_id, None, page)
+    else {
+        return Err(ArtErr::NotFound);
+    };
+    let track_id = folder
+        .children
+        .items
+        .iter()
+        .find_map(|entry| match entry {
+            FolderEntry::File {
+                kind: LibraryFile::Audio { track_id },
+                ..
+            } => Some(track_id.as_str()),
+            _ => None,
+        })
+        .ok_or(ArtErr::NotFound)?;
+    catalog
+        .track(ctx, track_id)
+        .ok()
+        .and_then(|t| t.cover_art)
+        .ok_or(ArtErr::NotFound)
 }
 
 fn etag_matches(header: &[u8], raw_etag: &str) -> bool {

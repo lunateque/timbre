@@ -47,8 +47,10 @@ with hybrid post-quantum key exchange (`X25519MLKEM768`) preferred by default, a
 
 Device keys are stored only as SHA-256 digests by `auth`. Legacy Subsonic password and MD5-token clients are served by
 the removable `subsonic_legacy` module (encrypted at rest with a local key file); remove it to run an API-key-only JSON
-server. Failed logins are throttled per address and per user, and every refused login, denied request and user or key
-change lands in the journal for a year.
+server. A device key can carry a stream profile for clients that never ask for a bitrate or format
+(`timbre device update <id> --max-bitrate 96 --format opus`), over the `[subsonic]` `default_max_bitrate` and
+`default_format`. Failed logins are throttled per address and per user, and every refused login, denied request and
+user or key change lands in the journal for a year.
 
 A minimal `timbre.toml`:
 

@@ -3,7 +3,9 @@
 //! leaves any single module out of the build.
 
 mod checks;
+mod clients;
 mod harness;
+mod profile;
 mod security;
 
 use harness::FullStack;
@@ -128,6 +130,29 @@ fn full_stack_opensubsonic_and_removability_tolerance() {
                 .len(),
             0
         );
+        // Folder browsers ask artist and album info for the folder they open
+        // and show a modal error if it fails.
+        for (method, key) in [
+            ("/rest/getArtistInfo", "artistInfo"),
+            ("/rest/getAlbumInfo", "albumInfo"),
+        ] {
+            let info = stack.authed_json(method, &[("id", dir_id)]);
+            assert_eq!(info["subsonic-response"]["status"], "ok", "{method}");
+            assert!(info["subsonic-response"][key].is_object(), "{method}");
+        }
+        let missing = stack.authed_json("/rest/getArtistInfo", &[("id", "fd-999999")]);
+        assert_eq!(missing["subsonic-response"]["error"]["code"], 70);
+        // A folder's art is its first track's art.
+        let key = stack.api_key.as_deref().unwrap();
+        let art = stack.send_raw(
+            Method::Get,
+            "/rest/getCoverArt",
+            &[("apiKey", key), ("id", dir_id)],
+            &[],
+            Vec::new(),
+        );
+        assert_eq!(art.status, 200);
+        assert_eq!(art.header("content-type"), Some(b"image/png".as_slice()));
     }
 
     if !has_catalog {

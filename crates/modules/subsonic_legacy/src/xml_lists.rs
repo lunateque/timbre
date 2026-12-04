@@ -97,12 +97,12 @@ pub(crate) fn write_artists(w: &mut XmlWriter, artists: &ArtistsWire) {
     w.end("artists");
 }
 
-pub(crate) fn write_artist_info2(w: &mut XmlWriter, info: &ArtistInfo2Wire) {
+pub(crate) fn write_artist_info(w: &mut XmlWriter, element: &str, info: &ArtistInfo2Wire) {
     let ArtistInfo2Wire {
         music_brainz_id,
         similar_artist,
     } = info;
-    w.start("artistInfo2");
+    w.start(element);
     w.open();
     if let Some(mbid) = music_brainz_id {
         w.text_elem("musicBrainzId", mbid);
@@ -110,7 +110,7 @@ pub(crate) fn write_artist_info2(w: &mut XmlWriter, info: &ArtistInfo2Wire) {
     for artist in similar_artist {
         xml_items::write_artist_id3(w, "similarArtist", artist);
     }
-    w.end("artistInfo2");
+    w.end(element);
 }
 
 pub(crate) fn write_album_info(

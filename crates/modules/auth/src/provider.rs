@@ -171,6 +171,10 @@ fn examine(
     );
     Ok(Outcome::Accepted {
         prefix,
-        identity: Identity { user, permissions },
+        identity: Identity {
+            user,
+            permissions,
+            device: Some(candidate.device),
+        },
     })
 }

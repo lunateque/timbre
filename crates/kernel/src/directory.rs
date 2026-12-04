@@ -6,6 +6,7 @@
 //! who exists, what they may do, and which devices they issued.
 
 use crate::identity::{Permission, UserName};
+use crate::media::TargetCodec;
 use crate::{Ctx, Fallible, Page, PageRequest, Port};
 use std::time::SystemTime;
 
@@ -42,6 +43,76 @@ pub struct DirectoryDevice {
     pub last_client: Option<String>,
     /// When the device stops being accepted, when it expires at all.
     pub expires: Option<SystemTime>,
+    /// How its streams are shaped when its client leaves bitrate or format
+    /// unset.
+    pub stream: StreamProfile,
+}
+
+/// What a stream is served as when no client parameter decides it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamFormat {
+    /// The original file, whatever a bitrate cap says.
+    Raw,
+    /// A transcode to this codec.
+    Transcode(TargetCodec),
+}
+
+impl StreamFormat {
+    /// `raw` or a codec label [`TargetCodec::parse`] accepts.
+    #[must_use]
+    pub fn parse(label: &str) -> Option<Self> {
+        if label.eq_ignore_ascii_case("raw") {
+            return Some(Self::Raw);
+        }
+        TargetCodec::parse(label).map(Self::Transcode)
+    }
+
+    /// The label [`StreamFormat::parse`] reads back.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Raw => "raw",
+            Self::Transcode(codec) => codec.codec_name(),
+        }
+    }
+}
+
+/// Stream parameters filled in for a client that sends none: each field
+/// stands in for the request parameter of the same meaning when that one is
+/// absent, so a profile never overrides what a client asked for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StreamProfile {
+    /// Stands in for `maxBitRate`.
+    pub max_bitrate_kbps: Option<u32>,
+    /// Stands in for `format`.
+    pub format: Option<StreamFormat>,
+}
+
+impl StreamProfile {
+    /// The accepted cap range. The top is CD audio: a higher cap would never
+    /// transcode anything.
+    pub const BITRATE_KBPS: std::ops::RangeInclusive<u32> = 6..=1411;
+
+    /// Each field of `self`, or of `fallback` where `self` leaves it unset.
+    /// [`StreamFormat::Raw`] on `self` opts out of `fallback` completely; a
+    /// lower tier's `Raw` never overrides a higher tier's explicit bitrate cap.
+    #[must_use]
+    pub fn or(self, fallback: Self) -> Self {
+        if self.format == Some(StreamFormat::Raw) {
+            return Self {
+                max_bitrate_kbps: None,
+                format: Some(StreamFormat::Raw),
+            };
+        }
+        let fallback_format = match fallback.format {
+            Some(StreamFormat::Raw) if self.max_bitrate_kbps.is_some() => None,
+            other => other,
+        };
+        Self {
+            max_bitrate_kbps: self.max_bitrate_kbps.or(fallback.max_bitrate_kbps),
+            format: self.format.or(fallback_format),
+        }
+    }
 }
 
 /// Read access to accounts and their devices. Implementations block on
@@ -88,4 +159,11 @@ pub trait Directory: Port {
     ///
     /// The provider's failure when the lookup cannot be made.
     fn owner_of_device(&self, ctx: &Ctx, device: &str) -> Fallible<Option<UserName>>;
+
+    /// One device by id, `None` when it is absent.
+    ///
+    /// # Errors
+    ///
+    /// The provider's failure when the lookup cannot be made.
+    fn device(&self, ctx: &Ctx, device: &str) -> Fallible<Option<DirectoryDevice>>;
 }

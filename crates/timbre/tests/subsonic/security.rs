@@ -11,6 +11,7 @@ use crate::harness::{FullStack, hex_encode};
 use timbre_edge_subsonic::SubsonicXml;
 use timbre_kernel::Ctx;
 use timbre_kernel::activity::Activity;
+use timbre_kernel::artwork::Artwork;
 use timbre_kernel::http::Method;
 use timbre_kernel::playlists::Playlists;
 
@@ -49,10 +50,24 @@ pub(crate) fn check_security_contracts(
         );
     }
 
-    // `getCoverArt` rejects `size=0` and `size=8192` with error 10.
-    for bad_size in ["0", "8192"] {
-        let resp = stack.authed_json("/rest/getCoverArt", &[("id", album_id), ("size", bad_size)]);
-        assert_eq!(resp.pointer("/subsonic-response/error/code").unwrap(), 10);
+    // `getCoverArt` rejects `size=0` with error 10 and serves an oversized
+    // request as the 2048 thumbnail.
+    let resp = stack.authed_json("/rest/getCoverArt", &[("id", album_id), ("size", "0")]);
+    assert_eq!(resp.pointer("/subsonic-response/error/code").unwrap(), 10);
+    if ctx.ports().get::<dyn Artwork>().is_some() {
+        let art = |size: &str| {
+            let resp = stack.send_raw(
+                Method::Get,
+                "/rest/getCoverArt",
+                &[("apiKey", alice_key), ("id", album_id), ("size", size)],
+                &[],
+                Vec::new(),
+            );
+            assert_eq!(resp.status, 200, "size={size}");
+            assert_eq!(resp.header("content-type"), Some(b"image/jpeg".as_slice()));
+            resp.body.as_bytes().unwrap().to_vec()
+        };
+        assert_eq!(art("8192"), art("2048"));
     }
 
     // `setRating` distinguishes colliding numeric IDs (`al-1` vs `tr-1`).

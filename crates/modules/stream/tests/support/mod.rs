@@ -47,6 +47,7 @@ impl CredentialProvider for TestProvider {
             Verdict::Recognized(Identity {
                 user: u,
                 permissions: vec![TEST_PERM],
+                device: None,
             })
         })
     }

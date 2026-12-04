@@ -274,7 +274,8 @@ fn write_payload(w: &mut XmlWriter, payload: &Payload) {
         Payload::Artist(artist) => xml_items::write_artist_with_albums(w, artist),
         Payload::Album(album) => xml_items::write_album_with_songs(w, album),
         Payload::Song(song) => xml_items::write_child(w, "song", song),
-        Payload::ArtistInfo2(info) => xml_lists::write_artist_info2(w, info),
+        Payload::ArtistInfo(info) => xml_lists::write_artist_info(w, "artistInfo", info),
+        Payload::ArtistInfo2(info) => xml_lists::write_artist_info(w, "artistInfo2", info),
         Payload::AlbumInfo(info) => xml_lists::write_album_info(w, info),
         Payload::AlbumList2(AlbumList2Wire { album }) => {
             w.start("albumList2");

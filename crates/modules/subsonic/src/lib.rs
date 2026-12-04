@@ -8,11 +8,13 @@ mod browse;
 mod config;
 pub mod failures;
 mod folders;
+mod info;
 mod lists;
 pub mod log_events;
 mod lyrics;
 mod media;
 mod playlists;
+mod profile;
 mod search;
 mod support;
 mod system;
@@ -60,7 +62,8 @@ fn on_started(ctx: &Ctx, _: &Started) -> Fallible {
         info,
         log_events::STARTED,
         share_now_playing = cfg.share_now_playing,
-        append_album_version = cfg.append_album_version
+        append_album_version = cfg.append_album_version,
+        max_cover_art_size = cfg.max_cover_art_size
     );
     Ok(())
 }
@@ -161,6 +164,16 @@ const STANDARD_ROUTES: &[(&str, &str, RouteHandler)] = &[
         "/rest/getAlbumInfo2",
         "/rest/getAlbumInfo2.view",
         browse::get_album_info2,
+    ),
+    (
+        "/rest/getArtistInfo",
+        "/rest/getArtistInfo.view",
+        info::get_artist_info,
+    ),
+    (
+        "/rest/getAlbumInfo",
+        "/rest/getAlbumInfo.view",
+        info::get_album_info,
     ),
     // Lists & search.
     (

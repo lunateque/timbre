@@ -152,6 +152,7 @@ impl CredentialProvider for FakeProvider {
                 user: UserName::normalize(credential.user().unwrap_or_default())
                     .expect("the kernel canonicalized the user already"),
                 permissions: vec![READ],
+                device: None,
             })
         } else {
             Verdict::Rejected(RejectReason::Invalid, None)

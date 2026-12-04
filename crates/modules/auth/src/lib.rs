@@ -147,6 +147,7 @@ pub fn register(registry: &mut Registry) -> Fallible {
     registry.provide::<dyn AuthState>(auth.clone())?;
     registry.credential_provider(CredentialKind::ApiKey, auth)?;
     registry.migration("auth", 1, include_str!("schema.sql"))?;
+    registry.migration("auth", 2, include_str!("stream_profile.sql"))?;
     registry.permission(ADMIN, "Administer users, devices and permissions")?;
     registry.job(log_events::LAST_USE_WRITTEN, lastuse::job)?;
     commands::register(registry)

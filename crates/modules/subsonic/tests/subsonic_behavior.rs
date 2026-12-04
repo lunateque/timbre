@@ -1,11 +1,12 @@
 //! Behavioral tests for `subsonic`: auth denials, `getNowPlaying` privacy
 //! toggle, `getUser`/`getUsers` authorization, `transcodeParams` verification,
-//! and format/extension contracts.
+//! format/extension contracts, and where `stream` takes its bitrate and format.
 
 mod support;
 
-use support::{build_kernel, dispatch, dispatch_raw};
+use support::{Served, build_kernel, dispatch, dispatch_raw, served};
 use timbre_kernel::http::Method;
+use timbre_kernel::media::TargetCodec::{Aac, Mp3, Opus};
 
 #[test]
 fn now_playing_is_private_by_default_and_shared_when_configured() {
@@ -315,4 +316,84 @@ fn hostile_inputs_are_bounded_without_panicking() {
         bomb.into_bytes(),
     );
     assert_eq!(bad_ci["subsonic-response"]["error"]["code"], 10);
+}
+
+type Query<'a> = &'a [(&'a str, &'a str)];
+
+// The fake source is a 900 kbps FLAC. `phone_key` carries 192 kbps AAC,
+// `car_key` raw and `tablet_key` a 1000 kbps cap; `alice_key` has no device.
+#[test]
+fn stream_takes_each_parameter_from_client_then_device_then_server() {
+    let none = build_kernel("", false);
+    assert_eq!(served(&none, "alice_key", &[]), Served::Original);
+    assert_eq!(
+        served(&none, "phone_key", &[]),
+        Served::Transcode(Aac, Some(192))
+    );
+
+    let server = build_kernel(
+        "[subsonic]\ndefault_max_bitrate=320\ndefault_format='mp3'",
+        false,
+    );
+    let cases: [(&str, Query, Served); 10] = [
+        ("alice_key", &[], Served::Transcode(Mp3, Some(320))),
+        ("phone_key", &[], Served::Transcode(Aac, Some(192))),
+        (
+            "phone_key",
+            &[("maxBitRate", "96")],
+            Served::Transcode(Aac, Some(96)),
+        ),
+        (
+            "phone_key",
+            &[("maxBitRate", "0")],
+            Served::Transcode(Aac, Some(192)),
+        ),
+        (
+            "phone_key",
+            &[("format", "opus")],
+            Served::Transcode(Opus, Some(192)),
+        ),
+        ("phone_key", &[("format", "raw")], Served::Original),
+        ("car_key", &[], Served::Original),
+        (
+            "car_key",
+            &[("maxBitRate", "96")],
+            Served::Transcode(Opus, Some(96)),
+        ),
+        (
+            "car_key",
+            &[("format", "opus")],
+            Served::Transcode(Opus, None),
+        ),
+        ("tablet_key", &[], Served::Transcode(Mp3, Some(1000))),
+    ];
+    for (key, query, expected) in cases {
+        assert_eq!(served(&server, key, query), expected, "{key} {query:?}");
+    }
+
+    // A cap alone transcodes only a source above it, so the tablet's cap
+    // over the source plays the file while the server's lower cap would not.
+    let cap_only = build_kernel("[subsonic]\ndefault_max_bitrate = 320\n", false);
+    assert_eq!(
+        served(&cap_only, "alice_key", &[]),
+        Served::Transcode(Opus, Some(320))
+    );
+    assert_eq!(served(&cap_only, "tablet_key", &[]), Served::Original);
+}
+
+#[test]
+fn out_of_range_stream_and_cover_settings_fail_the_config_check() {
+    for setting in [
+        "default_max_bitrate = 5",
+        "default_format = 'flac'",
+        "max_cover_art_size = 0",
+        "max_cover_art_size = 8193",
+    ] {
+        let toml = format!("[subsonic]\n{setting}\n");
+        assert_eq!(
+            support::config_failure(&toml),
+            "subsonic.invalid_config",
+            "{setting}"
+        );
+    }
 }

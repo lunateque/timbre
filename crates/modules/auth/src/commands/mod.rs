@@ -1,6 +1,7 @@
 //! The `user` and `device` commands.
 
 mod device;
+mod profile;
 mod user;
 
 use crate::{failures, log_events::LOOKUP_FAILED};
@@ -52,8 +53,15 @@ pub(crate) fn register(registry: &mut Registry) -> Fallible {
     )?;
     registry.command(
         "device issue",
-        "Issue a device secret, shown once: device issue <user> <label> [--expires <days>].",
+        "Issue a device secret, shown once: device issue <user> <label> [--expires <days>] \
+         [--max-bitrate <kbps>] [--format <opus|mp3|aac|raw>].",
         device::issue,
+    )?;
+    registry.command(
+        "device update",
+        "Set what a device streams when its client sends no maxBitRate or format: \
+         device update <id> [--max-bitrate <kbps|none>] [--format <opus|mp3|aac|raw|none>].",
+        device::update,
     )?;
     registry.command(
         "device reissue",

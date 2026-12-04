@@ -4,11 +4,15 @@
 //! travels in `DeviceIssued`, never in the log or journal. Only its digest
 //! is stored.
 
+use crate::commands::profile::{self, Edit};
 use crate::commands::{argument, lookup};
 use crate::config::{MAX_EXPIRY_DAYS, shared_db};
-use crate::log_events::{DEVICE_ISSUED, DEVICE_REISSUED, DEVICE_REVOKED, INVALID_ARGUMENT};
+use crate::log_events::{
+    DEVICE_ISSUED, DEVICE_REISSUED, DEVICE_REVOKED, DEVICE_UPDATED, INVALID_ARGUMENT,
+};
 use crate::{devices, keys, store};
 use timbre_kernel::clock::{DAY_MILLIS, now_unix_millis};
+use timbre_kernel::directory::StreamProfile;
 use timbre_kernel::page::Window;
 use timbre_kernel::signals::{DeviceIssued, DeviceRevoked};
 use timbre_kernel::{BoxFuture, Ctx, Fallible, clock, log};
@@ -21,11 +25,15 @@ pub(crate) fn issue(ctx: Ctx, args: Vec<String>) -> BoxFuture<Fallible> {
 }
 
 fn issued(ctx: &Ctx, args: &[String]) -> Fallible {
-    let (user, label, days) = match args {
-        [user, label] => (user, label, None),
-        [user, label, flag, days] if flag == "--expires" => (user, label, Some(days.as_str())),
-        _ => return argument("device issue <user> <label> [--expires <days>]"),
+    const USAGE: &str =
+        "device issue <user> <label> [--expires <days>] [--max-bitrate <kbps>] [--format <format>]";
+    let [user, label, rest @ ..] = args else {
+        return argument(USAGE);
     };
+    let Some(flags) = profile::flags(rest, &["--expires", "--max-bitrate", "--format"]) else {
+        return argument(USAGE);
+    };
+    let days = profile::value(&flags, "--expires");
     let user = crate::user_name(ctx, user)?;
     if !valid_label(label) {
         log!(ctx, warn, INVALID_ARGUMENT, label = label.as_str());
@@ -37,6 +45,7 @@ fn issued(ctx: &Ctx, args: &[String]) -> Fallible {
         Some(text) => Some(expiry_days(ctx, text)?),
         None => crate::default_expiry(ctx)?,
     };
+    let stream = Edit::parse(ctx, &flags)?.apply(StreamProfile::default());
     let created = now_unix_millis();
     let expires = days.map(|days| created.saturating_add(i64::from(days) * DAY_MILLIS));
     let id = keys::device_id()?;
@@ -54,6 +63,7 @@ fn issued(ctx: &Ctx, args: &[String]) -> Fallible {
                 digest: &key.digest,
                 created,
                 expires,
+                stream,
             },
         )
     })?;
@@ -65,6 +75,7 @@ fn issued(ctx: &Ctx, args: &[String]) -> Fallible {
         secret: key.secret,
     };
     ctx.publish(&signal);
+    let (max_bitrate, format) = profile::shown(stream);
     log!(
         ctx,
         info,
@@ -75,6 +86,8 @@ fn issued(ctx: &Ctx, args: &[String]) -> Fallible {
         expires = expires
             .map_or_else(String::new, |at| clock::iso(clock::from_unix_millis(at)))
             .as_str(),
+        max_bitrate = max_bitrate.as_str(),
+        format = format,
     );
     ctx.say(format_args!("{}", signal.secret.expose()))
 }
@@ -119,6 +132,46 @@ fn reissued(ctx: &Ctx, args: &[String]) -> Fallible {
     ctx.say(format_args!("{}", signal.secret.expose()))
 }
 
+pub(crate) fn update(ctx: Ctx, args: Vec<String>) -> BoxFuture<Fallible> {
+    Box::pin(async move {
+        let worker = ctx.clone();
+        ctx.blocking(move || updated(&worker, &args)).await?
+    })
+}
+
+fn updated(ctx: &Ctx, args: &[String]) -> Fallible {
+    const USAGE: &str = "device update <id> [--max-bitrate <kbps|none>] [--format <format|none>]";
+    let [id, rest @ ..] = args else {
+        return argument(USAGE);
+    };
+    let Some(flags) = profile::flags(rest, &["--max-bitrate", "--format"]) else {
+        return argument(USAGE);
+    };
+    if flags.is_empty() {
+        return argument(USAGE);
+    }
+    let edit = Edit::parse(ctx, &flags)?;
+    let shared = shared_db(ctx)?;
+    let (device, stream) = shared.get(ctx)?.write(|sql| {
+        let device = lookup(ctx, id, devices::require(sql, id))?;
+        let stream = edit.apply(device.stream);
+        devices::set_stream(sql, id, stream)?;
+        Ok((device, stream))
+    })?;
+    let (max_bitrate, format) = profile::shown(stream);
+    log!(
+        ctx,
+        info,
+        DEVICE_UPDATED,
+        id = device.id.as_str(),
+        user = device.user.as_str(),
+        label = device.label.as_str(),
+        max_bitrate = max_bitrate.as_str(),
+        format = format,
+    );
+    Ok(())
+}
+
 pub(crate) fn list(ctx: Ctx, args: Vec<String>) -> BoxFuture<Fallible> {
     Box::pin(async move {
         let worker = ctx.clone();
@@ -145,10 +198,12 @@ fn listed(ctx: &Ctx, args: &[String]) -> Fallible {
             };
             let more = page.advance(rows.len());
             for row in rows.into_iter().take(page.count()) {
+                let (max_bitrate, format) = profile::shown(row.stream);
                 ctx.say(format_args!(
-                    "{:?}  user={:?}  label={:?}  created={}  last_used={}  last_client={:?}  expires={}",
+                    "{:?}  user={:?}  label={:?}  created={}  last_used={}  last_client={:?}  expires={}  max_bitrate={}  format={}",
                     row.id, row.user, row.label, clock::iso(clock::from_unix_millis(row.created)),
-                    stamp(row.last_used), row.last_client.as_deref().unwrap_or_default(), stamp(row.expires)
+                    stamp(row.last_used), row.last_client.as_deref().unwrap_or_default(), stamp(row.expires),
+                    max_bitrate, format
                 ))?;
             }
             if !more {

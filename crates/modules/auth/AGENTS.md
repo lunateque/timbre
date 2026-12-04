@@ -25,10 +25,20 @@ that cannot reach stdout (a closed pipe, a full disk) leaves the device
 issued with a secret nobody holds. `device reissue <id>` replaces that
 secret and prints the new one; `device revoke <id>` removes the device.
 
+A device also carries a stream profile for clients that send no `maxBitRate`
+or `format` (Ultrasonic sends neither): `device issue ... [--max-bitrate
+<kbps>] [--format <opus|mp3|aac|raw>]` sets it, `device update <id>
+[--max-bitrate <kbps|none>] [--format <...|none>]` changes or clears either
+field, and a reissue keeps it. The bitrate range is `6..=1411`. The accepted
+key's `Identity` names its device, and `Directory::device` returns the
+profile; `subsonic` applies it under the client's own parameters and over
+`[subsonic]` defaults.
+
 ## Ports
 
 - Provides `timbre_kernel::directory::Directory`: lists users and devices for
-  anything that needs to show them.
+  anything that needs to show them, and looks up one device with its stream
+  profile.
 - Provides the kernel's `CredentialProvider` for `CredentialKind::ApiKey`.
 - Uses `timbre_edge_sqlite::SharedDatabase` and `timbre_edge_config::Config`;
   without either, registration still succeeds and the commands report

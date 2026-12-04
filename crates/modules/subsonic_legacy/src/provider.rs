@@ -301,6 +301,7 @@ fn verify_live_device(
     Ok(Outcome::Accepted(Identity {
         user: dir_user.name,
         permissions: dir_user.permissions,
+        device: Some(device_id.to_owned()),
     }))
 }
 
