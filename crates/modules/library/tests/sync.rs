@@ -17,7 +17,7 @@ use support::Fixture;
 use timbre_edge_sqlite::Database;
 use timbre_edge_sqlite::rusqlite::params;
 use timbre_kernel::catalog::{CatalogEntityKind, Track};
-use timbre_kernel::{MAX_PAGE_LIMIT, failures::PAGE_TOO_LARGE};
+use timbre_kernel::{MAX_PAGE_LIMIT, SyncCursor, failures::PAGE_TOO_LARGE};
 
 struct Drained {
     latest: u64,
@@ -27,7 +27,7 @@ struct Drained {
     tombstones: Vec<(CatalogEntityKind, String)>,
 }
 
-fn drain_sync(ctx: &timbre_kernel::Ctx, mut since: u64, limit: usize) -> Drained {
+fn drain_sync(ctx: &timbre_kernel::Ctx, mut cursor: SyncCursor, limit: usize) -> Drained {
     let catalog = Fixture::catalog(ctx);
     let mut artists = Vec::new();
     let mut albums = Vec::new();
@@ -36,7 +36,8 @@ fn drain_sync(ctx: &timbre_kernel::Ctx, mut since: u64, limit: usize) -> Drained
     let mut latest = 0;
     let mut converged = false;
     for _ in 0..200 {
-        let page = catalog.sync_since(ctx, since, limit).unwrap();
+        let page = catalog.sync_since(ctx, cursor, limit).unwrap();
+        assert!(!page.reset_required);
         let count =
             page.artists.len() + page.albums.len() + page.tracks.len() + page.tombstones.len();
         assert!(count <= limit, "page exceeded limit {limit}: {count}");
@@ -45,17 +46,13 @@ fn drain_sync(ctx: &timbre_kernel::Ctx, mut since: u64, limit: usize) -> Drained
         tracks.extend(page.tracks);
         tombstones.extend(page.tombstones.into_iter().map(|t| (t.kind, t.id)));
         if !page.has_more {
-            assert_eq!(page.next_since, page.latest_seq);
+            assert_eq!(page.next_cursor, SyncCursor::Delta(page.latest_seq));
             latest = page.latest_seq;
             converged = true;
             break;
         }
-        assert!(
-            page.next_since > since,
-            "cursor must advance strictly: {since} -> {}",
-            page.next_since
-        );
-        since = page.next_since;
+        assert_ne!(page.next_cursor, cursor, "cursor must advance");
+        cursor = page.next_cursor;
     }
     assert!(converged, "sync pagination did not converge");
     Drained {
@@ -91,13 +88,13 @@ fn sync_since_paginates_losslessly_and_enforces_limit() {
     let catalog = Fixture::catalog(&ctx);
     assert_eq!(
         catalog
-            .sync_since(&ctx, 0, MAX_PAGE_LIMIT + 1)
+            .sync_since(&ctx, SyncCursor::START, MAX_PAGE_LIMIT + 1)
             .unwrap_err()
             .code(),
         PAGE_TOO_LARGE
     );
 
-    let d1 = drain_sync(&ctx, 0, 1);
+    let d1 = drain_sync(&ctx, SyncCursor::START, 1);
     assert!(d1.latest > 0);
     assert_eq!(d1.tombstones, []);
     assert_eq!(d1.artists.len(), 2);
@@ -123,9 +120,11 @@ fn sync_since_paginates_losslessly_and_enforces_limit() {
         let val = track.validator.as_deref().expect("validator must be set");
         assert_eq!(val.len(), 32);
         assert!(val.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        assert_eq!(track.container.as_deref(), Some("flac"));
+        assert_eq!(track.codec.as_deref(), Some("flac"));
     }
 
-    let d2 = drain_sync(&ctx, 0, 2);
+    let d2 = drain_sync(&ctx, SyncCursor::START, 2);
     assert_eq!(d2.latest, d1.latest);
     assert_eq!(
         d2.artists.into_iter().collect::<BTreeSet<_>>(),
@@ -140,9 +139,11 @@ fn sync_since_paginates_losslessly_and_enforces_limit() {
         d1.tracks.into_iter().map(|t| t.id).collect::<BTreeSet<_>>()
     );
 
-    let caught_up = catalog.sync_since(&ctx, d1.latest, 50).unwrap();
+    let caught_up = catalog
+        .sync_since(&ctx, SyncCursor::Delta(d1.latest), 50)
+        .unwrap();
     assert!(!caught_up.has_more);
-    assert_eq!(caught_up.next_since, d1.latest);
+    assert_eq!(caught_up.next_cursor, SyncCursor::Delta(d1.latest));
     assert_eq!(caught_up.artists, []);
     assert_eq!(caught_up.albums, []);
     assert_eq!(caught_up.tracks, []);
@@ -174,7 +175,7 @@ fn validator_tracks_file_replacement_and_regroup_emits_album_tombstone() {
 
     let ctx = fixture.ctx();
     let catalog = Fixture::catalog(&ctx);
-    let initial = catalog.sync_since(&ctx, 0, 100).unwrap();
+    let initial = catalog.sync_since(&ctx, SyncCursor::START, 100).unwrap();
     let old_album_id = initial.albums[0].id.clone();
     let first = fixture.track("First");
     let old_validator = first.validator.clone().unwrap();
@@ -191,7 +192,7 @@ fn validator_tracks_file_replacement_and_regroup_emits_album_tombstone() {
         ],
     );
     fixture.scan(false);
-    let after_replace = catalog.sync_since(&ctx, initial.next_since, 100).unwrap();
+    let after_replace = catalog.sync_since(&ctx, initial.next_cursor, 100).unwrap();
     let replaced = after_replace
         .tracks
         .iter()
@@ -216,7 +217,7 @@ fn validator_tracks_file_replacement_and_regroup_emits_album_tombstone() {
     }
     fixture.scan(false);
     let after_regroup = catalog
-        .sync_since(&ctx, after_replace.next_since, 100)
+        .sync_since(&ctx, after_replace.next_cursor, 100)
         .unwrap();
     assert!(
         after_regroup
@@ -254,7 +255,7 @@ fn deleting_tracks_emits_track_album_and_artist_tombstones() {
     fixture.scan(false);
     let ctx = fixture.ctx();
     let catalog = Fixture::catalog(&ctx);
-    let initial = catalog.sync_since(&ctx, 0, 100).unwrap();
+    let initial = catalog.sync_since(&ctx, SyncCursor::START, 100).unwrap();
     let album_id = initial.albums[0].id.clone();
     let solo_id = initial.artists[0].id.clone();
     let first = fixture.track("First");
@@ -262,7 +263,7 @@ fn deleting_tracks_emits_track_album_and_artist_tombstones() {
 
     fixture.remove("album/02.flac");
     fixture.scan(false);
-    let after_one = catalog.sync_since(&ctx, initial.next_since, 100).unwrap();
+    let after_one = catalog.sync_since(&ctx, initial.next_cursor, 100).unwrap();
     assert!(
         after_one
             .tombstones
@@ -278,7 +279,9 @@ fn deleting_tracks_emits_track_album_and_artist_tombstones() {
 
     fixture.remove("album/01.flac");
     fixture.scan(false);
-    let after_all = catalog.sync_since(&ctx, after_one.next_since, 100).unwrap();
+    let after_all = catalog
+        .sync_since(&ctx, after_one.next_cursor, 100)
+        .unwrap();
     for expected in [
         (CatalogEntityKind::Track, first.id.as_str()),
         (CatalogEntityKind::Album, album_id.as_str()),
@@ -314,17 +317,12 @@ fn v1_to_v2_migration_backfills_existing_rows_for_sync_since_zero() {
     let src_db = shared.get(&src_ctx).unwrap();
     let (album_meta, track_source, raw_group): (String, String, String) = src_db
         .read(|sql| {
-            let meta = sql
+            let (meta, raw) = sql
                 .query_row(
-                    "SELECT mature_metadata FROM library_albums LIMIT 1",
+                    "SELECT mature_metadata, raw_group FROM library_albums LIMIT 1",
                     [],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
-                .unwrap();
-            let raw = sql
-                .query_row("SELECT raw_group FROM library_albums LIMIT 1", [], |r| {
-                    r.get(0)
-                })
                 .unwrap();
             let src = sql
                 .query_row("SELECT source FROM library_tracks LIMIT 1", [], |r| {
@@ -388,7 +386,7 @@ fn v1_to_v2_migration_backfills_existing_rows_for_sync_since_zero() {
     drop(db);
 
     let (upgraded_ctx, _rt) = fixture.ctx_with(v1_path, false);
-    let drained = drain_sync(&upgraded_ctx, 0, 1);
+    let drained = drain_sync(&upgraded_ctx, SyncCursor::START, 1);
     assert_eq!(drained.latest, 3);
     assert_eq!(drained.artists, vec!["1"]);
     assert_eq!(drained.albums, vec!["1"]);

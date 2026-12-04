@@ -16,12 +16,12 @@ use std::collections::BTreeSet;
 use support::{Harness, first, user};
 use timbre_edge_sqlite::Database;
 use timbre_kernel::playlists::{CreatePlaylist, PlaylistSummary, UpdatePlaylist};
-use timbre_kernel::{MAX_PAGE_LIMIT, failures::PAGE_TOO_LARGE};
+use timbre_kernel::{MAX_PAGE_LIMIT, SyncCursor, failures::PAGE_TOO_LARGE};
 
 fn drain_sync(
     h: &Harness,
     actor: &timbre_kernel::identity::UserName,
-    mut since: u64,
+    mut cursor: SyncCursor,
     limit: usize,
 ) -> (u64, Vec<PlaylistSummary>, Vec<String>) {
     let ctx = h.ctx();
@@ -31,18 +31,19 @@ fn drain_sync(
     let mut latest = 0;
     let mut converged = false;
     for _ in 0..100 {
-        let page = pl.sync_since(&ctx, actor, since, limit).unwrap();
+        let page = pl.sync_since(&ctx, actor, cursor, limit).unwrap();
+        assert!(!page.reset_required);
         assert!(page.playlists.len() + page.tombstones.len() <= limit);
         playlists.extend(page.playlists);
         tombstones.extend(page.tombstones.into_iter().map(|t| t.id));
         if !page.has_more {
-            assert_eq!(page.next_since, page.latest_seq);
+            assert_eq!(page.next_cursor, SyncCursor::Delta(page.latest_seq));
             latest = page.latest_seq;
             converged = true;
             break;
         }
-        assert!(page.next_since > since);
-        since = page.next_since;
+        assert_ne!(page.next_cursor, cursor);
+        cursor = page.next_cursor;
     }
     assert!(converged, "playlist sync did not converge");
     (latest, playlists, tombstones)
@@ -142,7 +143,7 @@ fn sync_since_enforces_visibility_transitions_tombstones_and_pagination() {
     let bob = user("bob");
 
     assert_eq!(
-        pl.sync_since(&ctx, &alice, 0, MAX_PAGE_LIMIT + 1)
+        pl.sync_since(&ctx, &alice, SyncCursor::START, MAX_PAGE_LIMIT + 1)
             .unwrap_err()
             .code(),
         PAGE_TOO_LARGE
@@ -174,7 +175,7 @@ fn sync_since_enforces_visibility_transitions_tombstones_and_pagination() {
         .unwrap();
 
     // Alice sees both playlists when paginating at limit=1; Bob sees only the public one.
-    let (alice_seq, alice_items, alice_tombs) = drain_sync(&h, &alice, 0, 1);
+    let (alice_seq, alice_items, alice_tombs) = drain_sync(&h, &alice, SyncCursor::START, 1);
     assert_eq!(alice_tombs, [] as [String; 0]);
     let alice_ids: BTreeSet<_> = alice_items.iter().map(|p| p.id.as_str()).collect();
     assert_eq!(
@@ -182,7 +183,7 @@ fn sync_since_enforces_visibility_transitions_tombstones_and_pagination() {
         BTreeSet::from([priv_pl.id.as_str(), pub_pl.id.as_str()])
     );
 
-    let (bob_seq, bob_items, bob_tombs) = drain_sync(&h, &bob, 0, 1);
+    let (bob_seq, bob_items, bob_tombs) = drain_sync(&h, &bob, SyncCursor::START, 1);
     assert_eq!(bob_tombs, [] as [String; 0]);
     assert_eq!(
         bob_items.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
@@ -202,13 +203,14 @@ fn sync_since_enforces_visibility_transitions_tombstones_and_pagination() {
     )
     .unwrap();
 
-    let (alice_seq2, alice_delta, alice_tombs2) = drain_sync(&h, &alice, alice_seq, 1);
+    let (alice_seq2, alice_delta, alice_tombs2) =
+        drain_sync(&h, &alice, SyncCursor::Delta(alice_seq), 1);
     assert_eq!(alice_delta.len(), 1);
     assert_eq!(alice_delta[0].id, pub_pl.id);
     assert!(!alice_delta[0].public);
     assert_eq!(alice_tombs2, [] as [String; 0]);
 
-    let (bob_seq2, bob_delta, bob_tombs2) = drain_sync(&h, &bob, bob_seq, 1);
+    let (bob_seq2, bob_delta, bob_tombs2) = drain_sync(&h, &bob, SyncCursor::Delta(bob_seq), 1);
     assert_eq!(bob_delta, []);
     assert_eq!(bob_tombs2, vec![pub_pl.id.clone()]);
 
@@ -223,7 +225,7 @@ fn sync_since_enforces_visibility_transitions_tombstones_and_pagination() {
         },
     )
     .unwrap();
-    let (bob_seq3, bob_delta3, bob_tombs3) = drain_sync(&h, &bob, bob_seq2, 10);
+    let (bob_seq3, bob_delta3, bob_tombs3) = drain_sync(&h, &bob, SyncCursor::Delta(bob_seq2), 10);
     assert_eq!(bob_tombs3, [] as [String; 0]);
     assert_eq!(bob_delta3.len(), 1);
     assert_eq!(bob_delta3[0].id, pub_pl.id);
@@ -232,17 +234,17 @@ fn sync_since_enforces_visibility_transitions_tombstones_and_pagination() {
     // Deleting Alice's never-public private playlist emits a tombstone ONLY to Alice,
     // never leaking its id to Bob.
     pl.delete(&ctx, &alice, &priv_pl.id).unwrap();
-    let (alice_seq3, _, alice_tombs3) = drain_sync(&h, &alice, alice_seq2, 10);
+    let (alice_seq3, _, alice_tombs3) = drain_sync(&h, &alice, SyncCursor::Delta(alice_seq2), 10);
     assert_eq!(alice_tombs3, vec![priv_pl.id.clone()]);
-    let (bob_seq4, bob_delta4, bob_tombs4) = drain_sync(&h, &bob, bob_seq3, 10);
+    let (bob_seq4, bob_delta4, bob_tombs4) = drain_sync(&h, &bob, SyncCursor::Delta(bob_seq3), 10);
     assert_eq!(bob_delta4, []);
     assert_eq!(bob_tombs4, [] as [String; 0]);
 
     // Deleting Alice's public playlist emits a tombstone to both Alice and Bob.
     pl.delete(&ctx, &alice, &pub_pl.id).unwrap();
-    let (_, _, alice_tombs4) = drain_sync(&h, &alice, alice_seq3, 10);
+    let (_, _, alice_tombs4) = drain_sync(&h, &alice, SyncCursor::Delta(alice_seq3), 10);
     assert_eq!(alice_tombs4, vec![pub_pl.id.clone()]);
-    let (_, _, bob_tombs5) = drain_sync(&h, &bob, bob_seq4, 10);
+    let (_, _, bob_tombs5) = drain_sync(&h, &bob, SyncCursor::Delta(bob_seq4), 10);
     assert_eq!(bob_tombs5, vec![pub_pl.id]);
 }
 
@@ -293,12 +295,12 @@ fn v1_to_v2_migration_backfills_existing_playlists() {
 
     let alice = user("alice");
     let bob = user("bob");
-    let (latest_a, items_a, tombs_a) = drain_sync(&h, &alice, 0, 1);
+    let (latest_a, items_a, tombs_a) = drain_sync(&h, &alice, SyncCursor::START, 1);
     assert_eq!(latest_a, 2);
     assert_eq!(tombs_a, [] as [String; 0]);
     assert_eq!(items_a.len(), 2);
 
-    let (latest_b, items_b, tombs_b) = drain_sync(&h, &bob, 0, 10);
+    let (latest_b, items_b, tombs_b) = drain_sync(&h, &bob, SyncCursor::START, 10);
     assert_eq!(latest_b, 2);
     assert_eq!(tombs_b, [] as [String; 0]);
     assert_eq!(items_b.len(), 1);

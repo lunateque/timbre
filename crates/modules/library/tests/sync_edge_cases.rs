@@ -11,6 +11,7 @@ mod support;
 use std::time::{Duration, SystemTime};
 use support::Fixture;
 use timbre_edge_sqlite::{Database, SharedDatabase, rusqlite::params};
+use timbre_kernel::SyncCursor;
 use timbre_kernel::catalog::CatalogEntityKind;
 
 #[test]
@@ -24,25 +25,27 @@ fn sync_since_rejects_zero_limit_and_reports_reset_required() {
 
     let ctx = fixture.ctx();
     let catalog = Fixture::catalog(&ctx);
-    let err = catalog.sync_since(&ctx, 0, 0).unwrap_err();
+    let err = catalog.sync_since(&ctx, SyncCursor::START, 0).unwrap_err();
     assert_eq!(err.code(), timbre_library::failures::INVALID_INPUT);
     assert_eq!(err.status(), 400);
 
-    let full = catalog.sync_since(&ctx, 0, 50).unwrap();
+    let full = catalog.sync_since(&ctx, SyncCursor::START, 50).unwrap();
     assert!(!full.reset_required);
     assert!(full.latest_seq >= 3);
 
     // Cursor ahead of server latest_seq requires a full reset.
-    let ahead = catalog.sync_since(&ctx, full.latest_seq + 1, 50).unwrap();
+    let ahead = catalog
+        .sync_since(&ctx, SyncCursor::Delta(full.latest_seq + 1), 50)
+        .unwrap();
     assert!(ahead.reset_required);
-    assert_eq!(ahead.next_since, 0);
+    assert_eq!(ahead.next_cursor, SyncCursor::START);
     assert!(!ahead.has_more);
     assert_eq!(ahead.artists, []);
     assert_eq!(ahead.albums, []);
     assert_eq!(ahead.tracks, []);
     assert_eq!(ahead.tombstones, []);
 
-    // Cursor older than pruned_through_seq requires reset, while since=0 still works.
+    // Cursor older than pruned_through_seq requires reset, while START still works.
     let shared = ctx.resource::<SharedDatabase>().unwrap();
     let db = shared.get(&ctx).unwrap();
     db.write(|sql| {
@@ -55,12 +58,12 @@ fn sync_since_rejects_zero_limit_and_reports_reset_required() {
     })
     .unwrap();
 
-    let behind = catalog.sync_since(&ctx, 1, 50).unwrap();
+    let behind = catalog.sync_since(&ctx, SyncCursor::Delta(1), 50).unwrap();
     assert!(behind.reset_required);
-    assert_eq!(behind.next_since, 0);
+    assert_eq!(behind.next_cursor, SyncCursor::START);
     assert_eq!(behind.tracks, []);
 
-    let resync = catalog.sync_since(&ctx, 0, 50).unwrap();
+    let resync = catalog.sync_since(&ctx, SyncCursor::START, 50).unwrap();
     assert!(!resync.reset_required);
     assert_eq!(resync.tracks.len(), 1);
 }
@@ -79,7 +82,7 @@ fn identical_tag_file_replacement_updates_validator_and_change_seq() {
 
     let ctx = fixture.ctx();
     let catalog = Fixture::catalog(&ctx);
-    let initial = catalog.sync_since(&ctx, 0, 50).unwrap();
+    let initial = catalog.sync_since(&ctx, SyncCursor::START, 50).unwrap();
     let before = fixture.track("Stable Title");
     let old_validator = before.validator.clone().unwrap();
 
@@ -94,7 +97,7 @@ fn identical_tag_file_replacement_updates_validator_and_change_seq() {
     drop(file);
 
     fixture.scan(false);
-    let delta = catalog.sync_since(&ctx, initial.next_since, 50).unwrap();
+    let delta = catalog.sync_since(&ctx, initial.next_cursor, 50).unwrap();
     assert!(!delta.reset_required);
     let updated = delta
         .tracks
@@ -120,14 +123,14 @@ fn surviving_artist_is_re_emitted_when_one_of_two_albums_is_deleted() {
 
     let ctx = fixture.ctx();
     let catalog = Fixture::catalog(&ctx);
-    let initial = catalog.sync_since(&ctx, 0, 50).unwrap();
+    let initial = catalog.sync_since(&ctx, SyncCursor::START, 50).unwrap();
     assert_eq!(initial.artists.len(), 1);
     assert_eq!(initial.artists[0].album_count, 2);
     let artist_id = initial.artists[0].id.clone();
 
     fixture.remove("second/01.flac");
     fixture.scan(false);
-    let delta = catalog.sync_since(&ctx, initial.next_since, 50).unwrap();
+    let delta = catalog.sync_since(&ctx, initial.next_cursor, 50).unwrap();
     let artist = delta
         .artists
         .iter()
@@ -250,10 +253,129 @@ fn v1_to_v2_migration_omits_ungrouped_tracks_from_sync_since_zero() {
 
     let (upgraded_ctx, _rt) = fixture.ctx_with(v1_path, false);
     let page = Fixture::catalog(&upgraded_ctx)
-        .sync_since(&upgraded_ctx, 0, 50)
+        .sync_since(&upgraded_ctx, SyncCursor::START, 50)
         .unwrap();
     assert!(!page.reset_required);
     assert_eq!(page.latest_seq, 3);
     assert_eq!(page.tracks.len(), 1);
     assert_eq!(page.tracks[0].id, "1");
+}
+
+fn seed_five_tracks(fixture: &Fixture) {
+    for (file, title, num) in [
+        ("a/01.flac", "T1", "1"),
+        ("a/02.flac", "T2", "2"),
+        ("a/03.flac", "T3", "3"),
+        ("a/04.flac", "T4", "4"),
+        ("a/05.flac", "T5", "5"),
+    ] {
+        fixture.flac(
+            file,
+            &[
+                ("TITLE", title),
+                ("ALBUM", "Alpha"),
+                ("ARTIST", "Band"),
+                ("TRACKNUMBER", num),
+            ],
+        );
+    }
+    fixture.scan(false);
+}
+
+#[test]
+fn multi_page_bootstrap_succeeds_after_tombstone_pruning_and_catches_concurrent_writes() {
+    let fixture = Fixture::new(&["music"]);
+    seed_five_tracks(&fixture);
+
+    let ctx = fixture.ctx();
+    let catalog = Fixture::catalog(&ctx);
+    let baseline = catalog.sync_since(&ctx, SyncCursor::START, 50).unwrap();
+    let t1_id = fixture.track("T1").id;
+    let t2_id = fixture.track("T2").id;
+
+    // Advance pruned_through_seq above early live rows' change_seq (equals latest_seq).
+    let shared = ctx.resource::<SharedDatabase>().unwrap();
+    shared
+        .get(&ctx)
+        .unwrap()
+        .write(|sql| {
+            sql.execute(
+                "UPDATE library_state SET pruned_through_seq = ?1 WHERE id = 1",
+                [i64::try_from(baseline.latest_seq).unwrap()],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+
+    let p1 = catalog.sync_since(&ctx, SyncCursor::START, 2).unwrap();
+    assert!(!p1.reset_required);
+    assert!(p1.has_more);
+    assert_eq!(p1.tombstones, []);
+    let SyncCursor::Bootstrap {
+        after_seq,
+        snapshot_seq,
+    } = p1.next_cursor
+    else {
+        panic!("expected Bootstrap cursor on page 1: {:?}", p1.next_cursor);
+    };
+    assert_eq!(snapshot_seq, baseline.latest_seq);
+    assert!(after_seq < baseline.latest_seq);
+
+    // Concurrent edit + deletion between page 1 and page 2.
+    fixture.flac(
+        "a/01.flac",
+        &[
+            ("TITLE", "T1 Edited"),
+            ("ALBUM", "Alpha"),
+            ("ARTIST", "Band"),
+            ("TRACKNUMBER", "1"),
+        ],
+    );
+    fixture.remove("a/02.flac");
+    fixture.scan(false);
+
+    let mut cursor = p1.next_cursor;
+    let mut tracks: std::collections::BTreeMap<String, String> =
+        p1.tracks.into_iter().map(|t| (t.id, t.title)).collect();
+    let mut saw_delta_transition = false;
+    let mut saw_t2_tombstone = false;
+    for _ in 0..50 {
+        let page = catalog.sync_since(&ctx, cursor, 2).unwrap();
+        assert!(!page.reset_required, "bootstrap must not reset-loop");
+        for t in page.tracks {
+            tracks.insert(t.id, t.title);
+        }
+        for tomb in page.tombstones {
+            if tomb.kind == CatalogEntityKind::Track && tomb.id == t2_id {
+                saw_t2_tombstone = true;
+            }
+        }
+        if page.next_cursor == SyncCursor::Delta(snapshot_seq) {
+            saw_delta_transition = true;
+            assert!(page.has_more);
+        }
+        cursor = page.next_cursor;
+        if !page.has_more {
+            break;
+        }
+    }
+    assert!(saw_delta_transition && saw_t2_tombstone);
+    assert_eq!(tracks.get(&t1_id).map(String::as_str), Some("T1 Edited"));
+    for kept in ["T3", "T4", "T5"] {
+        assert!(tracks.values().any(|title| title == kept), "missing {kept}");
+    }
+
+    let stale_boot = catalog
+        .sync_since(
+            &ctx,
+            SyncCursor::Bootstrap {
+                after_seq: 0,
+                snapshot_seq: baseline.latest_seq - 1,
+            },
+            2,
+        )
+        .unwrap();
+    assert!(stale_boot.reset_required);
+    assert_eq!(stale_boot.next_cursor, SyncCursor::START);
 }

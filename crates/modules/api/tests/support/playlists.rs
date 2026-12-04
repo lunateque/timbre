@@ -14,7 +14,7 @@ use timbre_kernel::playlists::{
     CreatePlaylist, PlaylistDetail, PlaylistSummary, PlaylistSyncPage, PlaylistTombstone,
     Playlists, UpdatePlaylist,
 };
-use timbre_kernel::{Ctx, Fallible, Page, PageRequest, Port};
+use timbre_kernel::{Ctx, Fallible, Page, PageRequest, Port, SyncCursor};
 
 pub(crate) struct MockPlaylists {
     pub(crate) items: Mutex<HashMap<String, (PlaylistSummary, Vec<String>)>>,
@@ -90,6 +90,29 @@ impl Playlists for MockPlaylists {
                 },
                 entries: Page {
                     items: vec!["tr_err500".to_owned()],
+                    next: None,
+                },
+            });
+        }
+        if id == "pl_art2" {
+            return Ok(PlaylistDetail {
+                summary: PlaylistSummary {
+                    id: "pl_art2".to_owned(),
+                    name: "Late Cover".to_owned(),
+                    comment: None,
+                    owner: actor.clone(),
+                    public: false,
+                    song_count: 3,
+                    duration: Duration::from_secs(540),
+                    created_at: UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+                    updated_at: UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+                },
+                entries: Page {
+                    items: vec![
+                        "tr_no_art".to_owned(),
+                        "tr_no_art".to_owned(),
+                        "tr1".to_owned(),
+                    ],
                     next: None,
                 },
             });
@@ -195,33 +218,38 @@ impl Playlists for MockPlaylists {
         &self,
         _: &Ctx,
         actor: &UserName,
-        since: u64,
+        cursor: SyncCursor,
         _: usize,
     ) -> Fallible<PlaylistSyncPage> {
         let guard = self.items.lock().unwrap();
-        let playlists = if since == 0 {
-            guard
-                .values()
-                .filter(|(s, _)| &s.owner == actor || s.public)
-                .map(|(s, _)| s.clone())
-                .collect()
-        } else {
-            Vec::new()
+        let (playlists, tombstones) = match cursor {
+            SyncCursor::Bootstrap { .. } | SyncCursor::Delta(0) => (
+                guard
+                    .values()
+                    .filter(|(s, _)| &s.owner == actor || s.public)
+                    .map(|(s, _)| s.clone())
+                    .collect(),
+                Vec::new(),
+            ),
+            SyncCursor::Delta(since) => (
+                Vec::new(),
+                if since < 2 {
+                    vec![PlaylistTombstone {
+                        seq: 2,
+                        id: "pl_old".to_owned(),
+                    }]
+                } else {
+                    Vec::new()
+                },
+            ),
         };
         Ok(PlaylistSyncPage {
             latest_seq: 2,
-            next_since: 2,
+            next_cursor: SyncCursor::Delta(2),
             has_more: false,
             reset_required: false,
             playlists,
-            tombstones: if since < 2 {
-                vec![PlaylistTombstone {
-                    seq: 2,
-                    id: "pl_old".to_owned(),
-                }]
-            } else {
-                Vec::new()
-            },
+            tombstones,
         })
     }
 }

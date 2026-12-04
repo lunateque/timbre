@@ -60,20 +60,25 @@ audit line and signal through `Ctx::deny_permission`.
 
 `Catalog`, `Artwork`, `LibraryTree`, `Folders`, `Directory`, `DeviceControl`,
 `Activity`, `Playlists` and `Media` describe the music catalog (including
-containment-verified `Catalog::open_media`, `Track.validator`, and keyset
-delta sync `Catalog::sync_since`), art, scanned directory tree, visible folder
-browsing, account/device listing and single-device profile lookup
-(`Directory::device`, carrying `StreamProfile` / `StreamFormat`), narrow
-fail-closed device revocation (`DeviceControl::revoke_device`), per-user
-listening activity (including idempotent `Scrobble.op_id` and unfiltered
-`Activity::sync_since`), user-owned playlists (including
-`UpdatePlaylist.expected_updated_at` and `Playlists::sync_since`) and
-protocol-agnostic audio delivery/transcoding (`TargetCodec::parse`,
+containment-verified `Catalog::open_media`, `Track.container`, `Track.codec`,
+`Track.validator`, and keyset delta sync `Catalog::sync_since`), art, scanned
+directory tree, visible folder browsing, account/device listing and
+single-device profile lookup (`Directory::device`, carrying `StreamProfile` /
+`StreamFormat`), narrow fail-closed device revocation
+(`DeviceControl::revoke_device`), per-user listening activity (including
+idempotent `Scrobble.op_id` and `Activity::sync_since`, which filters
+`play_queue` live tracks to match `Activity::play_queue`), user-owned playlists
+(including `UpdatePlaylist.expected_updated_at` and `Playlists::sync_since`)
+and protocol-agnostic audio delivery/transcoding (`TargetCodec::parse`,
 `Transcoded.actual_start`) respectively. All three `sync_since` methods accept
-`limit` in `1..=MAX_PAGE_LIMIT` (refusing `0` with `400`) and expose
-`reset_required` when a non-zero cursor has fallen behind pruned tombstones or
-exceeds `latest_seq`. `Identity` and `Principal` also carry the authenticating
-`device` id (`Principal::device()`) when a credential belongs to one.
+a `SyncCursor` (`Bootstrap { after_seq, snapshot_seq }` for tombstone-free
+multi-page baseline sync anchored at `snapshot_seq`, transitioning to
+`Delta(snapshot_seq)` once the baseline completes) and `limit` in
+`1..=MAX_PAGE_LIMIT` (refusing `0` or malformed cursors with `400`), exposing
+`next_cursor` and `reset_required` when a `Delta` cursor or bootstrap anchor
+has fallen behind pruned tombstones or exceeds `latest_seq`. `Identity` and
+`Principal` also carry the authenticating `device` id (`Principal::device()`)
+when a credential belongs to one.
 Consumers must tolerate a port's absence. The host
 installs shared runtime resources at `Registry::finish_with_resources`;
 modules can read them with `Ctx::resource` but cannot register resources.

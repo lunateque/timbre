@@ -1,12 +1,9 @@
-//! Monotonic catalog change sequence allocation, tombstone maintenance, and
-//! keyset-paginated delta sync (`Catalog::sync_since`).
+//! Monotonic catalog change sequence allocation and tombstone maintenance.
 
-use crate::failures::LibraryFailure;
 use crate::store::{all, exec, one, unsigned};
 use timbre_edge_sqlite::rusqlite::{Connection, params};
 use timbre_kernel::Fallible;
-use timbre_kernel::catalog::{CatalogEntityKind, CatalogSyncPage, CatalogTombstone};
-use timbre_kernel::page::Window;
+use timbre_kernel::catalog::CatalogEntityKind;
 
 /// Hard ceiling on retained tombstones so repeated scans cannot grow the table
 /// without bound.
@@ -20,7 +17,7 @@ const fn kind_label(kind: CatalogEntityKind) -> &'static str {
     }
 }
 
-fn parse_kind(label: &str) -> Option<CatalogEntityKind> {
+pub(crate) fn parse_kind(label: &str) -> Option<CatalogEntityKind> {
     match label {
         "artist" => Some(CatalogEntityKind::Artist),
         "album" => Some(CatalogEntityKind::Album),
@@ -71,7 +68,7 @@ pub(crate) fn record_tombstones(
     record_tombstones_capped(sql, kind, ids, MAX_TOMBSTONES)
 }
 
-fn record_tombstones_capped(
+pub(crate) fn record_tombstones_capped(
     sql: &Connection,
     kind: CatalogEntityKind,
     ids: &[i64],
@@ -204,186 +201,4 @@ pub(crate) fn touch_dropped_artists(sql: &Connection, before: &[i64], kept: &[i6
         .filter(|id| !kept.contains(id))
         .collect();
     touch_surviving_artists(sql, &dropped)
-}
-
-enum Change {
-    Artist(i64),
-    Album(i64),
-    Track(i64),
-    Tombstone(CatalogEntityKind, String),
-}
-
-fn collect_changes(sql: &Connection, since: i64, fetch: i64) -> Fallible<Vec<(u64, u8, Change)>> {
-    let mut entries = Vec::new();
-    for (seq, id) in all(
-        sql,
-        "SELECT change_seq, id FROM library_artists \
-         WHERE change_seq > ?1 ORDER BY change_seq ASC, id ASC LIMIT ?2",
-        params![since, fetch],
-        |row| Ok((unsigned(row, 0)?, row.get::<_, i64>(1)?)),
-    )? {
-        entries.push((seq, 0, Change::Artist(id)));
-    }
-    for (seq, id) in all(
-        sql,
-        "SELECT change_seq, id FROM library_albums \
-         WHERE change_seq > ?1 ORDER BY change_seq ASC, id ASC LIMIT ?2",
-        params![since, fetch],
-        |row| Ok((unsigned(row, 0)?, row.get::<_, i64>(1)?)),
-    )? {
-        entries.push((seq, 1, Change::Album(id)));
-    }
-    for (seq, id) in all(
-        sql,
-        "SELECT change_seq, id FROM library_tracks \
-         WHERE album_id IS NOT NULL AND change_seq > ?1 ORDER BY change_seq ASC, id ASC LIMIT ?2",
-        params![since, fetch],
-        |row| Ok((unsigned(row, 0)?, row.get::<_, i64>(1)?)),
-    )? {
-        entries.push((seq, 2, Change::Track(id)));
-    }
-    for (seq, kind_str, entity_id) in all(
-        sql,
-        "SELECT seq, kind, entity_id FROM library_tombstones \
-         WHERE seq > ?1 ORDER BY seq ASC LIMIT ?2",
-        params![since, fetch],
-        |row| {
-            Ok((
-                unsigned(row, 0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        },
-    )? {
-        if let Some(kind) = parse_kind(&kind_str) {
-            entries.push((seq, 3, Change::Tombstone(kind, entity_id)));
-        }
-    }
-    Ok(entries)
-}
-
-/// Validate that `limit` is within `1..=MAX_PAGE_LIMIT`.
-pub(crate) fn check_sync_limit(limit: usize) -> Fallible {
-    if limit == 0 {
-        return Err(LibraryFailure::InvalidInput("Sync limit must be between 1 and 500.").boxed());
-    }
-    Window::check_limit(limit)
-}
-
-/// Read one keyset-paginated delta page strictly after `since` inside a single
-/// read transaction snapshot.
-pub(crate) fn sync_since(sql: &Connection, since: u64, limit: usize) -> Fallible<CatalogSyncPage> {
-    check_sync_limit(limit)?;
-    let (latest_seq, pruned_through_seq): (u64, u64) = one(
-        sql,
-        "SELECT sync_seq, pruned_through_seq FROM library_state WHERE id = 1",
-        [],
-        |row| Ok((unsigned(row, 0)?, unsigned(row, 1)?)),
-    )?;
-    if since > 0 && (since < pruned_through_seq || since > latest_seq) {
-        return Ok(CatalogSyncPage {
-            latest_seq,
-            next_since: 0,
-            has_more: false,
-            reset_required: true,
-            artists: Vec::new(),
-            albums: Vec::new(),
-            tracks: Vec::new(),
-            tombstones: Vec::new(),
-        });
-    }
-    let since_i64 = i64::try_from(since).unwrap_or(i64::MAX);
-    let fetch = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
-
-    let mut entries = collect_changes(sql, since_i64, fetch)?;
-    entries.sort_by_key(|(seq, ord, _)| (*seq, *ord));
-    let has_more = entries.len() > limit;
-    entries.truncate(limit);
-
-    let next_since = if has_more {
-        entries.last().map_or(since, |(seq, _, _)| *seq)
-    } else {
-        latest_seq
-    };
-
-    let mut artists = Vec::new();
-    let mut albums = Vec::new();
-    let mut tracks = Vec::new();
-    let mut tombstones = Vec::new();
-    for (seq, _, change) in entries {
-        match change {
-            Change::Artist(id) => artists.push(crate::views::artist(sql, id)?),
-            Change::Album(id) => albums.push(crate::views::album(sql, id)?),
-            Change::Track(id) => tracks.push(crate::views::track(sql, id)?),
-            Change::Tombstone(kind, id) => tombstones.push(CatalogTombstone { seq, kind, id }),
-        }
-    }
-
-    Ok(CatalogSyncPage {
-        latest_seq,
-        next_since,
-        has_more,
-        reset_required: false,
-        artists,
-        albums,
-        tracks,
-        tombstones,
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn open_db() -> Connection {
-        let sql = Connection::open_in_memory().unwrap();
-        sql.execute_batch(include_str!("schema.sql")).unwrap();
-        sql.execute_batch(include_str!("sync.sql")).unwrap();
-        sql
-    }
-
-    #[test]
-    fn pruning_tracks_count_and_pruned_through_seq_for_reset_required() {
-        let sql = open_db();
-        record_tombstones_capped(&sql, CatalogEntityKind::Track, &[1, 2, 3, 4], 2).unwrap();
-        let (count, pruned): (i64, i64) = sql
-            .query_row(
-                "SELECT tombstone_count, pruned_through_seq FROM library_state WHERE id = 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(count, 2);
-        assert_eq!(pruned, 2);
-
-        clear_tombstone(&sql, CatalogEntityKind::Track, 3).unwrap();
-        let count_after: i64 = sql
-            .query_row(
-                "SELECT tombstone_count FROM library_state WHERE id = 1",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(count_after, 1);
-
-        let initial = sync_since(&sql, 0, 50).unwrap();
-        assert!(!initial.reset_required);
-        assert_eq!(initial.tombstones.len(), 1);
-        assert_eq!(initial.tombstones[0].id, "4");
-
-        let stale = sync_since(&sql, 1, 50).unwrap();
-        assert!(stale.reset_required);
-        assert_eq!(stale.next_since, 0);
-        assert!(!stale.has_more);
-        assert_eq!(stale.tombstones, []);
-
-        let boundary = sync_since(&sql, 2, 50).unwrap();
-        assert!(!boundary.reset_required);
-        assert_eq!(boundary.tombstones.len(), 1);
-        assert_eq!(boundary.tombstones[0].id, "4");
-
-        let future = sync_since(&sql, initial.latest_seq + 1, 50).unwrap();
-        assert!(future.reset_required);
-        assert_eq!(future.next_since, 0);
-    }
 }

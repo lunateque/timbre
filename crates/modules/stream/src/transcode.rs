@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use timbre_edge_codec::{TranscodeConfig, TranscodePipeline, probe_head_only};
 use timbre_kernel::catalog::Catalog;
-use timbre_kernel::media::{TranscodeRequest, Transcoded};
+use timbre_kernel::media::{TargetCodec, TranscodeRequest, Transcoded};
 use timbre_kernel::{Ctx, Fallible, log};
 
 use crate::config::{Settings, TRANSCODE_STEP_BYTES};
@@ -56,14 +56,18 @@ pub(crate) async fn run_transcode(
         .unwrap_or_else(|| settings.default_bitrate(req.codec));
 
     if req.head_only {
-        // Zero-offset HEAD probes only read container headers, so they share
-        // `direct_pool` to stay responsive when `transcode_pool` is full.
-        // Seeking HEAD probes perform container seek/scan work and must be
-        // bounded by `transcode_pool`.
-        let head_pool = if req.time_offset.is_zero() {
-            direct_pool
-        } else {
+        // Zero-offset HEAD probes without exact-length scanning (or AAC, which
+        // does not scan for an exact length) only read container headers and
+        // share `direct_pool` so they stay responsive when `transcode_pool` is
+        // full. Seeking HEAD probes and exact-length MP3/Opus HEAD probes scan
+        // up to 16-32 MiB of source audio and must be bounded by
+        // `transcode_pool`.
+        let needs_heavy_probe = !req.time_offset.is_zero()
+            || (req.estimate_content_length && !matches!(req.codec, TargetCodec::Aac));
+        let head_pool = if needs_heavy_probe {
             transcode_pool
+        } else {
+            direct_pool
         };
         return run_head_only(
             ctx,

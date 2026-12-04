@@ -157,7 +157,7 @@ struct TranscodeQuery {
 }
 
 fn parse_transcode_query(req: &Request) -> Result<TranscodeQuery, ApiError> {
-    let codec = match params::opt_str(req, "codec") {
+    let codec = match params::opt_str(req, "codec")? {
         Some(raw) => Some(
             TargetCodec::parse(raw)
                 .ok_or_else(|| ApiError::invalid_param("Unsupported `codec` parameter."))?,
@@ -257,13 +257,11 @@ fn build_capabilities(
             body.max_bitrate_kbps.or(effective.max_bitrate_kbps)
         };
 
-    let transcode_targets = match parsed.transcode_targets.as_ref() {
-        Some(list) if !list.is_empty() => list.clone(),
-        _ => match effective.format {
-            Some(StreamFormat::Transcode(codec)) => vec![codec],
-            Some(StreamFormat::Raw) | None => {
-                vec![TargetCodec::Opus, TargetCodec::Aac, TargetCodec::Mp3]
-            }
+    let transcode_targets = match effective.format {
+        Some(StreamFormat::Transcode(forced)) => vec![forced],
+        Some(StreamFormat::Raw) | None => match parsed.transcode_targets.as_ref() {
+            Some(list) if !list.is_empty() => list.clone(),
+            _ => vec![TargetCodec::Opus, TargetCodec::Aac, TargetCodec::Mp3],
         },
     };
 
@@ -287,14 +285,14 @@ fn build_capabilities(
             }
         }
         None => match effective.format {
-            Some(StreamFormat::Transcode(_)) => Vec::new(),
-            Some(StreamFormat::Raw) | None => vec![CodecProfile {
+            Some(StreamFormat::Raw) => vec![CodecProfile {
                 container: source.container.clone(),
                 codecs: vec![source.codec.clone()],
                 max_bitrate_kbps: None,
                 max_channels: None,
                 max_sample_rate: None,
             }],
+            Some(StreamFormat::Transcode(_)) | None => Vec::new(),
         },
     };
 
@@ -337,6 +335,8 @@ fn expand_codec_profiles(codecs: &[String]) -> Vec<CodecProfile> {
             "mp3" => {
                 push("mp3", "mp3");
                 push("mp4", "mp3");
+                push("wav", "mp3");
+                push("aiff", "mp3");
             }
             "opus" => {
                 push("ogg", "opus");

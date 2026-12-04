@@ -9,7 +9,7 @@
 
 use crate::identity::UserName;
 use crate::page::{Page, PageRequest};
-use crate::{Ctx, Fallible, Port};
+use crate::{Ctx, Fallible, Port, SyncCursor};
 use std::time::{Duration, SystemTime};
 
 /// Metadata of one playlist without its track entries.
@@ -95,17 +95,17 @@ pub struct PlaylistTombstone {
 pub struct PlaylistSyncPage {
     /// Highest committed playlist sequence number in the snapshot.
     pub latest_seq: u64,
-    /// Sequence cursor to pass as `since` on the next call.
+    /// Cursor to pass on the next call.
     ///
-    /// When `reset_required` is `true`, this is `0`; when `has_more` is `true`,
-    /// this is the highest sequence included in this page; when `has_more` is
-    /// `false`, this equals `latest_seq`.
-    pub next_since: u64,
-    /// Whether more visible changes remain after `next_since` in this snapshot.
+    /// When `reset_required` is `true`, this is [`SyncCursor::START`]; during
+    /// multi-page bootstrap it advances through `Bootstrap { after_seq, snapshot_seq }`
+    /// and transitions to `Delta(snapshot_seq)` once the live baseline completes.
+    pub next_cursor: SyncCursor,
+    /// Whether more visible changes remain after `next_cursor` in this snapshot.
     pub has_more: bool,
-    /// `true` when `since` falls behind pruned tombstones or exceeds
+    /// `true` when the cursor falls behind pruned tombstones or exceeds
     /// `latest_seq`; callers must clear local playlist state and re-sync from
-    /// `since = 0`.
+    /// [`SyncCursor::START`].
     pub reset_required: bool,
     /// Visible playlists created or updated after `since`.
     pub playlists: Vec<PlaylistSummary>,
@@ -193,19 +193,20 @@ pub trait Playlists: Port {
     /// by `actor`, a present principal does not match `actor`, or storage fails.
     fn delete(&self, ctx: &Ctx, actor: &UserName, id: &str) -> Fallible;
 
-    /// Keyset-paginated playlist changes visible to `actor` strictly after
-    /// `since`, capped at `limit` (`1..=MAX_PAGE_LIMIT`) total items across
-    /// summaries and tombstones.
+    /// Keyset-paginated playlist bootstrap or delta sync visible to `actor`
+    /// starting at `cursor`, capped at `limit` (`1..=MAX_PAGE_LIMIT`) total
+    /// items across summaries and tombstones.
     ///
     /// # Errors
-    /// Returns a failure if `limit` is `0` (`400`), exceeds
-    /// [`MAX_PAGE_LIMIT`](crate::MAX_PAGE_LIMIT) (`kernel.page_too_large`), a
-    /// present principal does not match `actor`, or storage fails.
+    /// Returns a failure if `limit` is `0` or `cursor` is malformed (`400`),
+    /// `limit` exceeds [`MAX_PAGE_LIMIT`](crate::MAX_PAGE_LIMIT)
+    /// (`kernel.page_too_large`), a present principal does not match `actor`,
+    /// or storage fails.
     fn sync_since(
         &self,
         ctx: &Ctx,
         actor: &UserName,
-        since: u64,
+        cursor: SyncCursor,
         limit: usize,
     ) -> Fallible<PlaylistSyncPage>;
 }

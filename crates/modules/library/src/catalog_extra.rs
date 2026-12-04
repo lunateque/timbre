@@ -135,7 +135,7 @@ pub(crate) fn media_source_from(
 
 /// Canonical container name. The tag crate's `Debug` spelling is a Rust
 /// detail; clients read these names, so the mapping is written out.
-fn container_name(container: Container) -> &'static str {
+pub(crate) fn container_name(container: Container) -> &'static str {
     match container {
         Container::Mpeg => "mp3",
         Container::Flac => "flac",
@@ -150,7 +150,7 @@ fn container_name(container: Container) -> &'static str {
 
 /// Canonical codec name, including the numeric WAVE tags and AIFF-C
 /// four-character codes that carry no name of their own.
-fn codec_name(codec: Codec) -> String {
+pub(crate) fn codec_name(codec: Codec) -> String {
     match codec {
         Codec::Mp3 => "mp3".to_owned(),
         Codec::Flac => "flac".to_owned(),

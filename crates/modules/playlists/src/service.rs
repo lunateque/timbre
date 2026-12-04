@@ -19,7 +19,7 @@ use timbre_kernel::page::{MAX_PAGE_LIMIT, Page, PageRequest, Window};
 use timbre_kernel::playlists::{
     CreatePlaylist, PlaylistDetail, PlaylistSummary, PlaylistSyncPage, Playlists, UpdatePlaylist,
 };
-use timbre_kernel::{Ctx, Fallible, log};
+use timbre_kernel::{Ctx, Fallible, SyncCursor, log};
 
 /// Resolve track durations for `ids` via lightweight `Catalog::track_durations`,
 /// or return `None` when no `Catalog` is registered.
@@ -312,9 +312,9 @@ impl Playlists for PlaylistsModule {
         &self,
         ctx: &Ctx,
         actor: &UserName,
-        since: u64,
+        cursor: SyncCursor,
         limit: usize,
     ) -> Fallible<PlaylistSyncPage> {
-        crate::sync_read::sync_since(ctx, actor, since, limit)
+        crate::sync_read::sync_since(ctx, actor, cursor, limit)
     }
 }

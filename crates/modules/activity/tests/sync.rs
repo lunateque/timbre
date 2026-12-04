@@ -20,7 +20,7 @@ use timbre_kernel::activity::{
     SyncedRating, SyncedStar, TrackStats,
 };
 use timbre_kernel::identity::UserName;
-use timbre_kernel::{MAX_PAGE_LIMIT, failures::PAGE_TOO_LARGE};
+use timbre_kernel::{MAX_PAGE_LIMIT, SyncCursor, failures::PAGE_TOO_LARGE};
 
 struct SyncedAll {
     latest: u64,
@@ -32,7 +32,7 @@ struct SyncedAll {
     tombstones: Vec<(ActivityTombstoneKind, String)>,
 }
 
-fn drain_sync(h: &Harness, actor: &UserName, mut since: u64, limit: usize) -> SyncedAll {
+fn drain_sync(h: &Harness, actor: &UserName, mut cursor: SyncCursor, limit: usize) -> SyncedAll {
     let ctx = h.ctx();
     let act = h.port();
     let mut stars = Vec::new();
@@ -44,7 +44,8 @@ fn drain_sync(h: &Harness, actor: &UserName, mut since: u64, limit: usize) -> Sy
     let mut latest = 0;
     let mut converged = false;
     for _ in 0..100 {
-        let page = act.sync_since(&ctx, actor, since, limit).unwrap();
+        let page = act.sync_since(&ctx, actor, cursor, limit).unwrap();
+        assert!(!page.reset_required);
         let count = page.stars.len()
             + page.ratings.len()
             + page.track_plays.len()
@@ -61,13 +62,13 @@ fn drain_sync(h: &Harness, actor: &UserName, mut since: u64, limit: usize) -> Sy
         }
         tombstones.extend(page.tombstones.into_iter().map(|t| (t.kind, t.id)));
         if !page.has_more {
-            assert_eq!(page.next_since, page.latest_seq);
+            assert_eq!(page.next_cursor, SyncCursor::Delta(page.latest_seq));
             latest = page.latest_seq;
             converged = true;
             break;
         }
-        assert!(page.next_since > since);
-        since = page.next_since;
+        assert_ne!(page.next_cursor, cursor);
+        cursor = page.next_cursor;
     }
     assert!(converged, "activity sync did not converge");
     SyncedAll {
@@ -130,7 +131,7 @@ fn sync_since_streams_all_activity_kinds_and_tombstones_across_pages() {
     let alice = user("alice");
 
     assert_eq!(
-        act.sync_since(&ctx, &alice, 0, MAX_PAGE_LIMIT + 1)
+        act.sync_since(&ctx, &alice, SyncCursor::START, MAX_PAGE_LIMIT + 1)
             .unwrap_err()
             .code(),
         PAGE_TOO_LARGE
@@ -138,7 +139,7 @@ fn sync_since_streams_all_activity_kinds_and_tombstones_across_pages() {
     seed_all_kinds(&h, &alice);
 
     // Paginate at limit=1 to verify zero skips or duplicates across every kind.
-    let full = drain_sync(&h, &alice, 0, 1);
+    let full = drain_sync(&h, &alice, SyncCursor::START, 1);
     assert_eq!(full.latest, 5);
     assert_eq!(full.stars.len(), 1);
     assert_eq!(
@@ -189,7 +190,7 @@ fn sync_since_streams_all_activity_kinds_and_tombstones_across_pages() {
     )
     .unwrap();
 
-    let delta = drain_sync(&h, &alice, full.latest, 2);
+    let delta = drain_sync(&h, &alice, SyncCursor::Delta(full.latest), 2);
     assert_eq!(delta.stars, []);
     assert_eq!(delta.ratings, []);
     assert_eq!(delta.bookmarks, []);
@@ -212,7 +213,7 @@ fn sync_since_streams_all_activity_kinds_and_tombstones_across_pages() {
 
     // Re-starring supersedes the earlier star tombstone cleanly.
     act.star(&ctx, &alice, ItemKind::Track, &["tr1"]).unwrap();
-    let re_starred = drain_sync(&h, &alice, full.latest, 50);
+    let re_starred = drain_sync(&h, &alice, SyncCursor::Delta(full.latest), 50);
     assert_eq!(re_starred.stars.len(), 1);
     assert!(!re_starred.tombstones.contains(&(
         ActivityTombstoneKind::Star(ItemKind::Track),
@@ -289,7 +290,7 @@ fn v1_to_v2_migration_backfills_existing_activity_rows() {
     })
     .unwrap();
 
-    let alice_all = drain_sync(&h, &user("alice"), 0, 1);
+    let alice_all = drain_sync(&h, &user("alice"), SyncCursor::START, 1);
     assert_eq!(alice_all.latest, 5);
     assert_eq!(alice_all.stars.len(), 1);
     assert_eq!(alice_all.ratings.len(), 1);
@@ -298,7 +299,7 @@ fn v1_to_v2_migration_backfills_existing_activity_rows() {
     assert_eq!(alice_all.bookmarks.len(), 1);
     assert_eq!(alice_all.queue.unwrap().tracks, ["t1"]);
 
-    let bob_all = drain_sync(&h, &user("bob"), 0, 10);
+    let bob_all = drain_sync(&h, &user("bob"), SyncCursor::START, 10);
     assert_eq!(bob_all.latest, 1);
     assert_eq!(bob_all.stars.len(), 1);
     assert_eq!(bob_all.stars[0].kind, ItemKind::Artist);

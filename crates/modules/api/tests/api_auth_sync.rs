@@ -252,65 +252,95 @@ fn delta_sync_bootstrap_pagination_tombstones_reset_and_validation() {
     let h = Harness::new(Features::default(), "");
     let auth = [("x-timbre-key", "alice_key")];
 
-    // Full bootstrap (no *_since params) returns all three domains.
+    // Full bootstrap (no *_since params) returns live rows across all three domains.
     let (st, full) = h.json(Method::Get, "/api/v1/sync", &[], &auth, &[]);
     assert_eq!(st, 200);
     assert_eq!(full["catalog"]["latest_seq"], 5);
+    assert_eq!(full["catalog"]["next_cursor"], "5");
     assert_eq!(full["catalog"]["artists"].as_array().unwrap().len(), 1);
+    assert_eq!(full["catalog"]["tracks"][0]["container"], "flac");
+    assert_eq!(full["catalog"]["tracks"][0]["codec"], "flac");
     assert_eq!(full["catalog"]["tracks"][0]["validator"], "deadbeef01");
-    assert_eq!(full["catalog"]["tombstones"][0]["id"], "tr_deleted");
-    assert_eq!(full["playlists"]["tombstones"][0]["id"], "pl_old");
+    assert_eq!(full["catalog"]["tombstones"], serde_json::json!([]));
+    assert_eq!(full["playlists"]["next_cursor"], "2");
+    assert_eq!(full["playlists"]["tombstones"], serde_json::json!([]));
+    assert_eq!(full["activity"]["next_cursor"], "3");
     assert_eq!(full["activity"]["stars"][0]["kind"], "track");
-    assert_eq!(full["activity"]["tombstones"][0]["kind"], "star");
-    assert_eq!(full["activity"]["tombstones"][0]["entity_kind"], "album");
+    assert_eq!(full["activity"]["tombstones"], serde_json::json!([]));
 
-    // Subset sync with pagination limit=1 returns ONLY catalog.
-    let (st, page1) = h.json(
+    // Incremental delta sync returns tombstones across all three domains.
+    let (st, delta) = h.json(
         Method::Get,
         "/api/v1/sync",
-        &[("catalog_since", "0"), ("limit", "1")],
+        &[
+            ("catalog_since", "4"),
+            ("playlists_since", "1"),
+            ("activity_since", "2"),
+        ],
         &auth,
         &[],
     );
     assert_eq!(st, 200);
-    assert_eq!(page1["catalog"]["has_more"], true);
-    assert_eq!(page1["catalog"]["next_since"], 2);
-    assert!(page1.get("playlists").is_none());
-    assert!(page1.get("activity").is_none());
+    assert_eq!(delta["catalog"]["tombstones"][0]["id"], "tr_deleted");
+    assert_eq!(delta["playlists"]["tombstones"][0]["id"], "pl_old");
+    assert_eq!(delta["activity"]["tombstones"][0]["kind"], "star");
+    assert_eq!(delta["activity"]["tombstones"][0]["entity_kind"], "album");
 
-    // reset_required signaled cleanly when cursor falls behind pruned floor.
+    // Multi-page bootstrap succeeds even when pruned floor (4) > page 1 seqs (1, 2, 3).
     *h.catalog.sync_reset_below.lock().unwrap() = 4;
-    let (st, reset) = h.json(
-        Method::Get,
-        "/api/v1/sync",
-        &[("catalog_since", "2")],
-        &auth,
-        &[],
-    );
-    assert_eq!(st, 200);
-    assert_eq!(reset["catalog"]["reset_required"], true);
-    assert_eq!(reset["catalog"]["next_since"], 0);
+    let mut cursor = "0".to_owned();
+    let mut got_artist = false;
+    let mut got_album = false;
+    let mut got_track = false;
+    for _ in 0..10 {
+        let (st, page) = h.json(
+            Method::Get,
+            "/api/v1/sync",
+            &[("catalog_since", &cursor), ("limit", "1")],
+            &auth,
+            &[],
+        );
+        assert_eq!(st, 200);
+        assert!(page.get("playlists").is_none());
+        assert!(page.get("activity").is_none());
+        assert_eq!(page["catalog"]["reset_required"], false);
+        got_artist |= !page["catalog"]["artists"].as_array().unwrap().is_empty();
+        got_album |= !page["catalog"]["albums"].as_array().unwrap().is_empty();
+        got_track |= !page["catalog"]["tracks"].as_array().unwrap().is_empty();
+        cursor = page["catalog"]["next_cursor"].as_str().unwrap().to_owned();
+        if page["catalog"]["has_more"] == false {
+            break;
+        }
+    }
+    assert!(got_artist && got_album && got_track);
+    assert_eq!(cursor, "5");
 
-    // limit=0 and explicitly empty numeric query params rejected with 400 api.invalid_param.
-    let (st, bad) = h.json(
-        Method::Get,
-        "/api/v1/sync",
-        &[("catalog_since", "0"), ("limit", "0")],
-        &auth,
-        &[],
-    );
-    assert_eq!(st, 400);
-    assert_eq!(bad["error"]["code"], "api.invalid_param");
+    // Delta cursor or stale bootstrap anchor behind pruned floor triggers reset_required.
+    for stale in ["2", "b:1:3"] {
+        let (st, reset) = h.json(
+            Method::Get,
+            "/api/v1/sync",
+            &[("catalog_since", stale)],
+            &auth,
+            &[],
+        );
+        assert_eq!(st, 200);
+        assert_eq!(reset["catalog"]["reset_required"], true);
+        assert_eq!(reset["catalog"]["next_cursor"], "0");
+    }
 
-    let (st, empty_since) = h.json(
-        Method::Get,
-        "/api/v1/sync",
-        &[("catalog_since", "")],
-        &auth,
-        &[],
-    );
-    assert_eq!(st, 400);
-    assert_eq!(empty_since["error"]["code"], "api.invalid_param");
+    // limit=0 and malformed sync cursors rejected with 400 api.invalid_param.
+    for query in [
+        &[("catalog_since", "0"), ("limit", "0")][..],
+        &[("catalog_since", "")][..],
+        &[("catalog_since", "b:0:0")][..],
+        &[("catalog_since", "b:5:3")][..],
+        &[("catalog_since", "-1")][..],
+    ] {
+        let (st, bad) = h.json(Method::Get, "/api/v1/sync", query, &auth, &[]);
+        assert_eq!(st, 400, "expected 400 for {query:?}");
+        assert_eq!(bad["error"]["code"], "api.invalid_param");
+    }
 }
 
 #[test]

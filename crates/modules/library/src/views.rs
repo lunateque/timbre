@@ -215,6 +215,8 @@ pub(crate) fn track(sql: &Connection, id: i64) -> Fallible<Track> {
         channels: properties.channels,
         bit_depth: properties.bit_depth,
         suffix: source.suffix,
+        container: Some(crate::catalog_extra::container_name(properties.container).to_owned()),
+        codec: Some(crate::catalog_extra::codec_name(properties.codec)),
         validator: Some(track_validator(&row.mtime, row.size)),
         created: from_unix_millis(integer(row.created)),
     })

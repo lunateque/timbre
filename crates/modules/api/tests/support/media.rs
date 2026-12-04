@@ -128,8 +128,13 @@ impl Media for MockMedia {
                 "tr1" => ("flac", "flac", 900u32),
                 "tr_mp4_flac" => ("mp4", "flac", 900),
                 "tr_mp4_mp3" => ("mp4", "mp3", 320),
+                "tr_wav_mp3" => ("wav", "mp3", 320),
+                "tr_aiff_mp3" => ("aiff", "mp3", 320),
                 "tr_aiff_alac" => ("aiff", "alac", 850),
+                "tr_aiff_pcm" => ("aiff", "pcm", 1411),
                 "tr_aac" => ("mp4", "aac", 128),
+                "tr_wavpack" => ("wavpack", "wavpack", 950),
+                "tr_ape" => ("ape", "ape", 900),
                 _ => return Err(StubFailure::not_found()),
             };
             let supports_source = caps.direct_play.iter().any(|p| {

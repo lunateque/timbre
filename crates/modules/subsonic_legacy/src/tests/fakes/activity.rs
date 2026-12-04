@@ -203,7 +203,7 @@ impl Activity for FakeActivity {
         &self,
         _ctx: &Ctx,
         _user: &UserName,
-        _since: u64,
+        _cursor: timbre_kernel::SyncCursor,
         _limit: usize,
     ) -> Fallible<timbre_kernel::activity::ActivitySyncPage> {
         unreachable!()

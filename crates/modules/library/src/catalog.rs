@@ -10,7 +10,7 @@ use timbre_kernel::catalog::{
     Album, AlbumDetail, AlbumOrder, Artist, ArtistDetail, Catalog, CatalogSyncPage, Genre, Lyrics,
     MediaSource, OpenedMedia, RandomTracksFilter, ScanStatus, SearchResults, SearchWindows, Track,
 };
-use timbre_kernel::{Ctx, Fallible, Page, PageRequest, page::Window};
+use timbre_kernel::{Ctx, Fallible, Page, PageRequest, SyncCursor, page::Window};
 
 impl Catalog for Library {
     fn artists(&self, ctx: &Ctx, page: PageRequest<'_>) -> Fallible<Page<Artist>> {
@@ -273,11 +273,11 @@ impl Catalog for Library {
         scan::start(ctx, self, full)
     }
 
-    fn sync_since(&self, ctx: &Ctx, since: u64, limit: usize) -> Fallible<CatalogSyncPage> {
-        crate::sync::check_sync_limit(limit)?;
+    fn sync_since(&self, ctx: &Ctx, cursor: SyncCursor, limit: usize) -> Fallible<CatalogSyncPage> {
+        crate::sync_read::check_sync_args(cursor, limit)?;
         shared_db(ctx)?
             .get(ctx)?
-            .read_transaction(|sql| crate::sync::sync_since(sql, since, limit))
+            .read_transaction(|sql| crate::sync_read::sync_since(sql, cursor, limit))
     }
 }
 

@@ -18,7 +18,7 @@ use timbre_kernel::catalog::{
 };
 use timbre_kernel::identity::UserName;
 use timbre_kernel::page::{Page, PageRequest};
-use timbre_kernel::{Ctx, Fallible, Port};
+use timbre_kernel::{Ctx, Fallible, Port, SyncCursor};
 
 pub(crate) struct FakeActivity;
 impl Port for FakeActivity {}
@@ -132,7 +132,13 @@ impl Activity for FakeActivity {
     fn delete_bookmark(&self, _: &Ctx, _: &UserName, _: &str) -> Fallible {
         Ok(())
     }
-    fn sync_since(&self, _: &Ctx, _: &UserName, _: u64, _: usize) -> Fallible<ActivitySyncPage> {
+    fn sync_since(
+        &self,
+        _: &Ctx,
+        _: &UserName,
+        _: SyncCursor,
+        _: usize,
+    ) -> Fallible<ActivitySyncPage> {
         unreachable!()
     }
 }
@@ -234,7 +240,7 @@ impl Catalog for FakeCatalog {
     fn start_scan(&self, _: &Ctx, _: bool) -> Fallible<ScanStatus> {
         Ok(ScanStatus::default())
     }
-    fn sync_since(&self, _: &Ctx, _: u64, _: usize) -> Fallible<CatalogSyncPage> {
+    fn sync_since(&self, _: &Ctx, _: SyncCursor, _: usize) -> Fallible<CatalogSyncPage> {
         unreachable!()
     }
 }
@@ -274,6 +280,8 @@ fn sample_track(id: &str) -> Track {
         channels: Some(2),
         bit_depth: Some(16),
         suffix: "flac".to_owned(),
+        container: Some("flac".to_owned()),
+        codec: Some("flac".to_owned()),
         validator: None,
         created: UNIX_EPOCH,
     }

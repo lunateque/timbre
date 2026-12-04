@@ -15,7 +15,7 @@ use timbre_kernel::activity::{
     SavePlayQueue, Scrobble, StarredItem, SyncedRating, SyncedStar, TrackStats,
 };
 use timbre_kernel::identity::UserName;
-use timbre_kernel::{Ctx, Fallible, Page, PageRequest, Port};
+use timbre_kernel::{Ctx, Fallible, Page, PageRequest, Port, SyncCursor};
 
 pub(crate) struct MockActivity {
     pub(crate) plays: Mutex<u64>,
@@ -195,16 +195,21 @@ impl Activity for MockActivity {
         &self,
         _: &Ctx,
         _: &UserName,
-        since: u64,
+        cursor: SyncCursor,
         _: usize,
     ) -> Fallible<ActivitySyncPage> {
         let ts = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_004);
+        let is_bootstrap = matches!(cursor, SyncCursor::Bootstrap { .. } | SyncCursor::Delta(0));
+        let since = match cursor {
+            SyncCursor::Bootstrap { .. } => 0,
+            SyncCursor::Delta(s) => s,
+        };
         Ok(ActivitySyncPage {
             latest_seq: 3,
-            next_since: 3,
+            next_cursor: SyncCursor::Delta(3),
             has_more: false,
             reset_required: false,
-            stars: if since == 0 {
+            stars: if is_bootstrap {
                 vec![SyncedStar {
                     kind: ItemKind::Track,
                     id: "tr1".to_owned(),
@@ -213,7 +218,7 @@ impl Activity for MockActivity {
             } else {
                 Vec::new()
             },
-            ratings: if since == 0 {
+            ratings: if is_bootstrap {
                 vec![SyncedRating {
                     kind: ItemKind::Track,
                     id: "tr1".to_owned(),
@@ -226,7 +231,7 @@ impl Activity for MockActivity {
             track_plays: Vec::new(),
             bookmarks: Vec::new(),
             play_queue: self.queue.lock().unwrap().clone(),
-            tombstones: if since < 3 {
+            tombstones: if !is_bootstrap && since < 3 {
                 vec![ActivityTombstone {
                     seq: 3,
                     kind: ActivityTombstoneKind::Star(ItemKind::Album),

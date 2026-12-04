@@ -12,7 +12,7 @@ pub use sync::*;
 
 use crate::identity::UserName;
 use crate::page::{Page, PageRequest};
-use crate::{Ctx, Fallible, Port};
+use crate::{Ctx, Fallible, Port, SyncCursor};
 use std::time::SystemTime;
 
 /// Which catalog entity a star or rating targets.
@@ -363,23 +363,26 @@ pub trait Activity: Port {
     /// the principal does not match `user`, or storage fails.
     fn delete_bookmark(&self, ctx: &Ctx, user: &UserName, track: &str) -> Fallible;
 
-    /// Keyset-paginated per-user activity changes strictly after `since`,
-    /// capped at `limit` (`1..=MAX_PAGE_LIMIT`) total items across stars,
-    /// ratings, track plays, bookmarks, play queue, and tombstones.
+    /// Keyset-paginated per-user activity bootstrap or delta sync starting at
+    /// `cursor`, capped at `limit` (`1..=MAX_PAGE_LIMIT`) total items across
+    /// stars, ratings, track plays, bookmarks, play queue, and tombstones.
     ///
-    /// Unlike `starred`, `bookmarks` and `play_queue`, this returns raw stored
-    /// per-user records in one atomic snapshot without filtering vanished
-    /// catalog ids; syncing clients reconcile removals via catalog tombstones.
+    /// Stars, ratings, track plays, and bookmarks return raw stored per-user
+    /// records so syncing clients reconcile removals via catalog tombstones;
+    /// when a [`Catalog`](crate::catalog::Catalog) port is registered,
+    /// `play_queue` is filtered against live tracks identically to
+    /// [`Activity::play_queue`].
     ///
     /// # Errors
-    /// Returns a failure if `limit` is `0` (`400`), exceeds
-    /// [`MAX_PAGE_LIMIT`](crate::MAX_PAGE_LIMIT) (`kernel.page_too_large`), a
-    /// present principal does not match `user`, or storage fails.
+    /// Returns a failure if `limit` is `0` or `cursor` is malformed (`400`),
+    /// `limit` exceeds [`MAX_PAGE_LIMIT`](crate::MAX_PAGE_LIMIT)
+    /// (`kernel.page_too_large`), a present principal does not match `user`,
+    /// or storage fails.
     fn sync_since(
         &self,
         ctx: &Ctx,
         user: &UserName,
-        since: u64,
+        cursor: SyncCursor,
         limit: usize,
     ) -> Fallible<ActivitySyncPage>;
 }

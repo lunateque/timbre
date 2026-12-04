@@ -1,4 +1,5 @@
 use super::{Bookmark, ItemKind, PlayQueue, TrackStats};
+use crate::SyncCursor;
 use std::time::SystemTime;
 
 /// One starred catalog item returned by [`Activity::sync_since`](super::Activity::sync_since).
@@ -55,17 +56,17 @@ pub struct ActivityTombstone {
 pub struct ActivitySyncPage {
     /// Highest committed per-user sequence number in the snapshot.
     pub latest_seq: u64,
-    /// Sequence cursor to pass as `since` on the next call.
+    /// Cursor to pass on the next call.
     ///
-    /// When `reset_required` is `true`, this is `0`; when `has_more` is `true`,
-    /// this is the highest sequence included in this page; when `has_more` is
-    /// `false`, this equals `latest_seq`.
-    pub next_since: u64,
-    /// Whether more per-user changes remain after `next_since` in this snapshot.
+    /// When `reset_required` is `true`, this is [`SyncCursor::START`]; during
+    /// multi-page bootstrap it advances through `Bootstrap { after_seq, snapshot_seq }`
+    /// and transitions to `Delta(snapshot_seq)` once the live baseline completes.
+    pub next_cursor: SyncCursor,
+    /// Whether more per-user changes remain after `next_cursor` in this snapshot.
     pub has_more: bool,
-    /// `true` when `since` falls behind pruned tombstones or exceeds
+    /// `true` when the cursor falls behind pruned tombstones or exceeds
     /// `latest_seq`; callers must clear local activity state and re-sync from
-    /// `since = 0`.
+    /// [`SyncCursor::START`].
     pub reset_required: bool,
     /// Stars added after `since`.
     pub stars: Vec<SyncedStar>,

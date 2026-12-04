@@ -263,14 +263,24 @@ max_transcodes_per_user = 1
     // Bob gets global slot 2; now global transcode pool is full.
     let tb = block_on(media.transcode(&bob, make_req(false))).unwrap();
 
-    // head_only probe succeeds while transcode_pool is full (uses direct_pool),
-    // and fails with 503 stream.overloaded when direct_pool is saturated.
-    let head = block_on(media.transcode(&alice, make_req(true))).unwrap();
+    // Exact-length Opus head_only probe uses transcode_pool and fails when full.
+    let heavy_head_err = block_on(media.transcode(&alice, make_req(true)))
+        .err()
+        .unwrap();
+    assert_eq!(heavy_head_err.code(), failures::OVERLOADED);
+    assert_eq!(heavy_head_err.status(), 503);
+
+    // Lightweight head_only probe (no exact-length scan) succeeds while
+    // transcode_pool is full (uses direct_pool), and fails with 503
+    // stream.overloaded when direct_pool is saturated.
+    let mut light_head_req = make_req(true);
+    light_head_req.estimate_content_length = false;
+    let head = block_on(media.transcode(&alice, light_head_req.clone())).unwrap();
     assert!(head.body.is_none());
-    assert!(head.content_length.is_some());
+    assert!(head.content_length.is_none());
     let d1 = block_on(media.open(&alice, "t1")).unwrap();
     let d2 = block_on(media.open(&alice, "t1")).unwrap();
-    let head_err = block_on(media.transcode(&alice, make_req(true)))
+    let head_err = block_on(media.transcode(&alice, light_head_req))
         .err()
         .unwrap();
     assert_eq!(head_err.code(), failures::OVERLOADED);
@@ -294,7 +304,7 @@ max_transcodes_per_user = 1
 
     h.flush_logs();
     let overloaded_lines = h.logs.lines_for("stream.overloaded");
-    assert_eq!(overloaded_lines.len(), 4);
+    assert_eq!(overloaded_lines.len(), 5);
     let head_lines: Vec<_> = h
         .logs
         .lines_for("stream.audio_served")

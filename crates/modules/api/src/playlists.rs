@@ -22,7 +22,7 @@ pub(crate) fn list(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
             .get::<dyn Playlists>()
             .ok_or_else(|| ApiError::unavailable("Playlists service is not available."))?;
         let (offset, limit) = params::page_params(req, MAX_PAGE_LIMIT)?;
-        let owner = match params::opt_str(req, "owner") {
+        let owner = match params::opt_str(req, "owner")? {
             Some(raw) => Some(
                 UserName::normalize(raw)
                     .map_err(|_| ApiError::invalid_param("Invalid `owner` username."))?,

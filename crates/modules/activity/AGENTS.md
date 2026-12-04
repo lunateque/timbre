@@ -22,11 +22,16 @@ Every state change is logged through events in `src/log_events.rs`. Per-user
 mutations advance `activity_sync` (tracking `seq`, `tombstone_count`,
 `pruned_through_seq`, and `scrobble_dedup_count` in O(1)), stamp `change_seq`,
 and maintain bounded per-user tombstones in `activity_tombstones` for
-keyset-paginated `Activity::sync_since` (`limit` in `1..=500`; `0` returns
-`400 activity.invalid_input`; non-zero cursors behind `pruned_through_seq` or
-ahead of `latest_seq` return `reset_required`). Unlike `starred`, `bookmarks`,
-and `play_queue`, `Activity::sync_since` returns raw unfiltered stored per-user
-records in one atomic snapshot without cross-checking `Catalog`. Completed
+keyset-paginated `Activity::sync_since` (accepting `SyncCursor` for
+tombstone-free multi-page `Bootstrap { after_seq, snapshot_seq }` anchored at
+`snapshot_seq` before transitioning to `Delta(snapshot_seq)`, and `limit` in
+`1..=500`; `0` or `after_seq > snapshot_seq` returns `400
+activity.invalid_input`; `Delta` cursors or bootstrap anchors behind
+`pruned_through_seq` or ahead of `latest_seq` return `reset_required`). Stars,
+ratings, track plays, and bookmarks in `Activity::sync_since` return raw stored
+per-user records so clients reconcile removals via catalog tombstones, while
+`play_queue` is filtered against a registered `Catalog` identically to
+`Activity::play_queue`. Completed
 scrobbles carrying an optional `op_id` (1-64 printable non-whitespace ASCII
 bytes) are deduplicated per user in the bounded `activity_scrobble_dedup` table
 (pruning older keys without evicting the just-claimed key) so replays neither

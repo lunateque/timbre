@@ -95,6 +95,10 @@ pub struct Track {
     pub bit_depth: Option<u8>,
     /// Filename extension of the indexed source.
     pub suffix: String,
+    /// Canonical file container identifier (e.g. `"flac"`, `"mp4"`, `"ogg"`), when known.
+    pub container: Option<String>,
+    /// Canonical audio codec identifier (e.g. `"flac"`, `"aac"`, `"alac"`, `"opus"`), when known.
+    pub codec: Option<String>,
     /// Deterministic lowercase hex catalog cache validator derived from the
     /// scanned source file's modification time and size, when known. Distinct
     /// from the live HTTP `ETag` ([`AssetMeta::validator`](crate::media::AssetMeta::validator)),

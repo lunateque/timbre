@@ -9,7 +9,7 @@ pub use song::*;
 pub use sync::*;
 
 use crate::page::{Page, PageRequest};
-use crate::{Ctx, Fallible, Port};
+use crate::{Ctx, Fallible, Port, SyncCursor};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
@@ -329,13 +329,13 @@ pub trait Catalog: Port {
     /// Returns a failure if a scan is running or the caller lacks permission.
     fn start_scan(&self, ctx: &Ctx, full: bool) -> Fallible<ScanStatus>;
 
-    /// Keyset-paginated catalog upserts and tombstones with sequence strictly
-    /// greater than `since`, capped at `limit` (`1..=MAX_PAGE_LIMIT`) total
-    /// items across all entity kinds and tombstones.
+    /// Keyset-paginated catalog bootstrap or delta sync starting at `cursor`,
+    /// capped at `limit` (`1..=MAX_PAGE_LIMIT`) total items across all entity
+    /// kinds and tombstones.
     ///
     /// # Errors
-    /// Returns a failure if `limit` is `0` (`400`), exceeds
-    /// [`MAX_PAGE_LIMIT`](crate::MAX_PAGE_LIMIT) (`kernel.page_too_large`), or
-    /// the catalog snapshot cannot be read.
-    fn sync_since(&self, ctx: &Ctx, since: u64, limit: usize) -> Fallible<CatalogSyncPage>;
+    /// Returns a failure if `limit` is `0` or `cursor` is malformed (`400`),
+    /// `limit` exceeds [`MAX_PAGE_LIMIT`](crate::MAX_PAGE_LIMIT)
+    /// (`kernel.page_too_large`), or the catalog snapshot cannot be read.
+    fn sync_since(&self, ctx: &Ctx, cursor: SyncCursor, limit: usize) -> Fallible<CatalogSyncPage>;
 }

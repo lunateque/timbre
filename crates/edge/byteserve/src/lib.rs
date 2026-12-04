@@ -9,6 +9,8 @@ pub mod disposition;
 pub mod fuzzing;
 pub mod range;
 
+pub use cond::if_none_match_etag;
+
 use cond::{
     format_strong_etag, has_if_none_match, if_modified_since, if_none_match,
     if_range_allows_partial,

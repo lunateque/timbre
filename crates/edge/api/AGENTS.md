@@ -2,10 +2,12 @@
 
 ## Purpose
 
-Native `/api/v1` wire models, JSON response and error envelopes, strict JSON
-body parsing (`deny_unknown_fields` and `Content-Type` enforcement), lossless
-Unix-millisecond timestamp conversions, query-parameter parsers, header-only
-credential extraction (`X-Timbre-Key`, `Authorization: ApiKey`,
+Native `/api/v1` wire models (including `TrackWire.container`/`codec` and
+string `SyncCursor` `next_cursor` fields on sync responses), JSON response and
+error envelopes, strict JSON body parsing (`deny_unknown_fields` and
+`Content-Type` enforcement), lossless Unix-millisecond timestamp conversions,
+strict scalar query-parameter parsers (rejecting conflicting duplicate keys),
+header-only credential extraction (`X-Timbre-Key`, `Authorization: ApiKey`,
 `Authorization: Bearer`, and trusted-proxy `Remote-User`/`X-Forwarded-User`),
 denial rendering, and kernel-to-wire conversions used by `crates/modules/api`.
 

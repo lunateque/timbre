@@ -221,6 +221,7 @@ pub(crate) fn claim_scrobble_op_capped(
 mod tests {
     use super::*;
     use crate::store::sync_read::sync_since;
+    use timbre_kernel::SyncCursor;
 
     fn open_db() -> Connection {
         let sql = Connection::open_in_memory().unwrap();
@@ -282,17 +283,18 @@ mod tests {
         assert_eq!(count, 2);
         assert_eq!(pruned, 2);
 
-        let stale = sync_since(&sql, &alice, 1, 50).unwrap();
+        let stale = sync_since(&sql, &alice, SyncCursor::Delta(1), 50).unwrap();
         assert!(stale.reset_required);
-        assert_eq!(stale.next_since, 0);
+        assert_eq!(stale.next_cursor, SyncCursor::START);
         assert_eq!(stale.tombstones, []);
 
-        let boundary = sync_since(&sql, &alice, 2, 50).unwrap();
+        let boundary = sync_since(&sql, &alice, SyncCursor::Delta(2), 50).unwrap();
         assert!(!boundary.reset_required);
         assert_eq!(boundary.tombstones.len(), 2);
 
-        let full = sync_since(&sql, &alice, 0, 50).unwrap();
+        let full = sync_since(&sql, &alice, SyncCursor::START, 50).unwrap();
         assert!(!full.reset_required);
-        assert_eq!(full.tombstones.len(), 2);
+        assert_eq!(full.next_cursor, SyncCursor::Delta(4));
+        assert_eq!(full.tombstones, []);
     }
 }

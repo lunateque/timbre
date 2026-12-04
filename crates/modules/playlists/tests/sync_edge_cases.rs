@@ -11,6 +11,7 @@ mod support;
 
 use support::{Harness, first, user};
 use timbre_edge_sqlite::SharedDatabase;
+use timbre_kernel::SyncCursor;
 use timbre_kernel::playlists::{CreatePlaylist, UpdatePlaylist};
 use timbre_kernel::signals::{UserAdded, UserRemoved};
 
@@ -22,7 +23,9 @@ fn sync_since_rejects_zero_limit_and_isolates_owner_vs_shared_reset_required() {
     let alice = user("alice");
     let bob = user("bob");
 
-    let err = pl.sync_since(&ctx, &alice, 0, 0).unwrap_err();
+    let err = pl
+        .sync_since(&ctx, &alice, SyncCursor::START, 0)
+        .unwrap_err();
     assert_eq!(err.code(), timbre_playlists::failures::INVALID_INPUT);
     assert_eq!(err.status(), 400);
 
@@ -38,16 +41,16 @@ fn sync_since_rejects_zero_limit_and_isolates_owner_vs_shared_reset_required() {
             },
         )
         .unwrap();
-    let initial = pl.sync_since(&ctx, &alice, 0, 50).unwrap();
+    let initial = pl.sync_since(&ctx, &alice, SyncCursor::START, 50).unwrap();
     assert!(!initial.reset_required);
     assert_eq!(initial.playlists[0].id, p.id);
 
     // Cursor ahead of latest_seq requires reset.
     let future = pl
-        .sync_since(&ctx, &alice, initial.latest_seq + 1, 50)
+        .sync_since(&ctx, &alice, SyncCursor::Delta(initial.latest_seq + 1), 50)
         .unwrap();
     assert!(future.reset_required);
-    assert_eq!(future.next_since, 0);
+    assert_eq!(future.next_cursor, SyncCursor::START);
     assert!(!future.has_more);
     assert_eq!(future.playlists, []);
     assert_eq!(future.tombstones, []);
@@ -66,7 +69,7 @@ fn sync_since_rejects_zero_limit_and_isolates_owner_vs_shared_reset_required() {
         )
         .unwrap();
     pl.delete(&ctx, &alice, &p2.id).unwrap();
-    let after = pl.sync_since(&ctx, &alice, 0, 50).unwrap();
+    let after = pl.sync_since(&ctx, &alice, SyncCursor::START, 50).unwrap();
     let shared = ctx.resource::<SharedDatabase>().unwrap();
     let db = shared.get(&ctx).unwrap();
     db.write(|sql| {
@@ -79,13 +82,15 @@ fn sync_since_rejects_zero_limit_and_isolates_owner_vs_shared_reset_required() {
     })
     .unwrap();
 
-    let alice_stale = pl.sync_since(&ctx, &alice, 1, 50).unwrap();
+    let alice_stale = pl
+        .sync_since(&ctx, &alice, SyncCursor::Delta(1), 50)
+        .unwrap();
     assert!(alice_stale.reset_required);
-    assert_eq!(alice_stale.next_since, 0);
-    let alice_zero = pl.sync_since(&ctx, &alice, 0, 50).unwrap();
+    assert_eq!(alice_stale.next_cursor, SyncCursor::START);
+    let alice_zero = pl.sync_since(&ctx, &alice, SyncCursor::START, 50).unwrap();
     assert!(!alice_zero.reset_required);
 
-    let bob_still_ok = pl.sync_since(&ctx, &bob, 1, 50).unwrap();
+    let bob_still_ok = pl.sync_since(&ctx, &bob, SyncCursor::Delta(1), 50).unwrap();
     assert!(!bob_still_ok.reset_required);
 
     // Shared pruning requires reset for Bob too.
@@ -98,9 +103,9 @@ fn sync_since_rejects_zero_limit_and_isolates_owner_vs_shared_reset_required() {
         Ok(())
     })
     .unwrap();
-    let bob_stale = pl.sync_since(&ctx, &bob, 1, 50).unwrap();
+    let bob_stale = pl.sync_since(&ctx, &bob, SyncCursor::Delta(1), 50).unwrap();
     assert!(bob_stale.reset_required);
-    assert_eq!(bob_stale.next_since, 0);
+    assert_eq!(bob_stale.next_cursor, SyncCursor::START);
 }
 
 #[test]
@@ -123,8 +128,8 @@ fn public_to_private_then_delete_still_tombstones_for_non_owner() {
             },
         )
         .unwrap();
-    let bob_init = pl.sync_since(&ctx, &bob, 0, 50).unwrap();
-    let alice_init = pl.sync_since(&ctx, &alice, 0, 50).unwrap();
+    let bob_init = pl.sync_since(&ctx, &bob, SyncCursor::START, 50).unwrap();
+    let alice_init = pl.sync_since(&ctx, &alice, SyncCursor::START, 50).unwrap();
     assert_eq!(bob_init.playlists.len(), 1);
 
     // Flip public -> private, then delete before Bob ever polls again.
@@ -140,13 +145,13 @@ fn public_to_private_then_delete_still_tombstones_for_non_owner() {
     .unwrap();
     pl.delete(&ctx, &alice, &created.id).unwrap();
 
-    let bob_delta = pl.sync_since(&ctx, &bob, bob_init.next_since, 50).unwrap();
+    let bob_delta = pl.sync_since(&ctx, &bob, bob_init.next_cursor, 50).unwrap();
     assert_eq!(bob_delta.playlists, []);
     assert_eq!(bob_delta.tombstones.len(), 1);
     assert_eq!(bob_delta.tombstones[0].id, created.id);
 
     let alice_delta = pl
-        .sync_since(&ctx, &alice, alice_init.next_since, 50)
+        .sync_since(&ctx, &alice, alice_init.next_cursor, 50)
         .unwrap();
     assert_eq!(alice_delta.tombstones.len(), 1);
     assert_eq!(alice_delta.tombstones[0].id, created.id);
@@ -198,7 +203,7 @@ fn user_removed_and_recreated_tombstones_public_for_others_only() {
         .unwrap();
     pl.delete(&ctx, &alice, &deleted_priv.id).unwrap();
 
-    let bob_init = pl.sync_since(&ctx, &bob, 0, 50).unwrap();
+    let bob_init = pl.sync_since(&ctx, &bob, SyncCursor::START, 50).unwrap();
     assert_eq!(bob_init.playlists.len(), 1);
     assert_eq!(bob_init.playlists[0].id, pub_pl.id);
 
@@ -210,7 +215,7 @@ fn user_removed_and_recreated_tombstones_public_for_others_only() {
     });
 
     // Bob receives a tombstone ONLY for Alice's public playlist.
-    let bob_delta = pl.sync_since(&ctx, &bob, bob_init.next_since, 50).unwrap();
+    let bob_delta = pl.sync_since(&ctx, &bob, bob_init.next_cursor, 50).unwrap();
     assert_eq!(bob_delta.playlists, []);
     assert_eq!(
         bob_delta
@@ -223,7 +228,7 @@ fn user_removed_and_recreated_tombstones_public_for_others_only() {
     assert!(!bob_delta.tombstones.iter().any(|t| t.id == priv_pl.id));
 
     // Recreated Alice sees neither playlists nor tombstones from the old account.
-    let new_alice = pl.sync_since(&ctx, &alice, 0, 50).unwrap();
+    let new_alice = pl.sync_since(&ctx, &alice, SyncCursor::START, 50).unwrap();
     assert!(!new_alice.reset_required);
     assert_eq!(new_alice.playlists, []);
     assert_eq!(new_alice.tombstones, []);

@@ -4,6 +4,7 @@
 use crate::failures::SubsonicFailure;
 use crate::support::{actor, from_failure, missing, settings, try_acquire_art_permit, unavailable};
 use std::io::Read as _;
+use timbre_edge_byteserve::if_none_match_etag;
 use timbre_edge_subsonic::error;
 use timbre_edge_subsonic::format::{respond_error, respond_error_status};
 use timbre_edge_subsonic::ids::{self, EntityRef};
@@ -19,6 +20,12 @@ use timbre_kernel::{BoxFuture, Ctx, Fallible, MAX_PAGE_LIMIT, PageRequest};
 
 /// Upper bound on artwork bytes read from a cached thumbnail file handle.
 const MAX_ART_BYTES: u64 = 32 * 1024 * 1024;
+/// Maximum playlist entries inspected when resolving `pl-<id>` cover art.
+const MAX_PLAYLIST_ART_LOOKAHEAD: usize = 20;
+/// Cache policy for content-hashed `al-<id>-<32-hex>` album artwork ids.
+const HASHED_CACHE: &[u8] = b"private, max-age=86400";
+/// Cache policy for mutable artwork ids (`pl-*`, `fd-*`, entity ids).
+const REVALIDATE_CACHE: &[u8] = b"private, max-age=300, must-revalidate";
 
 pub(crate) fn get_cover_art(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
     Box::pin(async move {
@@ -49,7 +56,12 @@ pub(crate) fn get_cover_art(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Respon
         };
         let user = actor(&ctx);
         let is_head = req.method == Method::Head;
-        let inm = req.header("if-none-match").map(<[u8]>::to_vec);
+        let inm_headers: Vec<(String, Vec<u8>)> = req
+            .headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("if-none-match"))
+            .cloned()
+            .collect();
 
         let work_ctx = ctx.clone();
         let outcome = ctx
@@ -64,7 +76,7 @@ pub(crate) fn get_cover_art(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Respon
                     &raw_id,
                     size,
                     is_head,
-                    inm.as_deref(),
+                    &inm_headers,
                 )
             })
             .await?;
@@ -80,18 +92,19 @@ fn load_art(
     raw_id: &str,
     size: Option<u32>,
     is_head: bool,
-    inm: Option<&[u8]>,
+    inm_headers: &[(String, Vec<u8>)],
 ) -> Result<ArtOutcome, ArtErr> {
-    let art_id = resolve_art_id(ctx, user, raw_id)?;
+    let (art_id, cache) = resolve_art_id(ctx, user, raw_id)?;
     let image = artwork.image(ctx, &art_id, size)?;
     let etag = format!("\"{}\"", image.etag);
-    if inm.is_some_and(|hdr| etag_matches(hdr, &image.etag)) {
-        return Ok(ArtOutcome::NotModified { etag });
+    if if_none_match_etag(inm_headers, &image.etag) {
+        return Ok(ArtOutcome::NotModified { etag, cache });
     }
     let (len, bytes) = read_image_body(image.body, is_head)?;
     Ok(ArtOutcome::Found {
         mime: image.mime,
         etag,
+        cache,
         len,
         bytes,
     })
@@ -104,7 +117,17 @@ fn read_image_body(body: ImageBody, is_head: bool) -> Result<(u64, Vec<u8>), Art
             Ok((len, if is_head { Vec::new() } else { data }))
         }
         ImageBody::CacheFile(mut file) => {
-            let meta_len = file.metadata().map_or(0, |m| m.len());
+            let meta_len = file
+                .metadata()
+                .map_err(|_| {
+                    SubsonicFailure::MediaIo("Failed to read cached artwork metadata.").boxed()
+                })?
+                .len();
+            if meta_len > MAX_ART_BYTES {
+                return Err(SubsonicFailure::MediaIo("Artwork exceeds size cap.")
+                    .boxed()
+                    .into());
+            }
             if is_head {
                 return Ok((meta_len, Vec::new()));
             }
@@ -113,12 +136,12 @@ fn read_image_body(body: ImageBody, is_head: bool) -> Result<(u64, Vec<u8>), Art
                 .take(MAX_ART_BYTES.saturating_add(1))
                 .read_to_end(&mut data)
                 .map_err(|_| SubsonicFailure::MediaIo("Failed to read cached artwork.").boxed())?;
-            if u64::try_from(data.len()).unwrap_or(u64::MAX) > MAX_ART_BYTES {
+            let len = u64::try_from(data.len()).unwrap_or(u64::MAX);
+            if len > MAX_ART_BYTES {
                 return Err(SubsonicFailure::MediaIo("Artwork exceeds size cap.")
                     .boxed()
                     .into());
             }
-            let len = u64::try_from(data.len()).unwrap_or(u64::MAX);
             Ok((len, data))
         }
     }
@@ -131,13 +154,14 @@ fn render_art_outcome(
     outcome: Result<ArtOutcome, ArtErr>,
 ) -> Response {
     match outcome {
-        Ok(ArtOutcome::NotModified { etag }) => Response::new(304)
+        Ok(ArtOutcome::NotModified { etag, cache }) => Response::new(304)
             .with_header("etag", etag.as_bytes())
-            .with_header("cache-control", b"private, max-age=86400")
+            .with_header("cache-control", cache)
             .with_header("x-content-type-options", b"nosniff"),
         Ok(ArtOutcome::Found {
             mime,
             etag,
+            cache,
             len,
             bytes,
         }) => {
@@ -145,7 +169,7 @@ fn render_art_outcome(
             let mut resp = Response::new(200)
                 .with_header("content-type", mime.as_bytes())
                 .with_header("etag", etag.as_bytes())
-                .with_header("cache-control", b"private, max-age=86400")
+                .with_header("cache-control", cache)
                 .with_header("x-content-type-options", b"nosniff");
             if is_head {
                 resp = resp.with_header("content-length", len_text.as_bytes());
@@ -164,10 +188,12 @@ fn render_art_outcome(
 enum ArtOutcome {
     NotModified {
         etag: String,
+        cache: &'static [u8],
     },
     Found {
         mime: String,
         etag: String,
+        cache: &'static [u8],
         len: u64,
         bytes: Vec<u8>,
     },
@@ -184,9 +210,13 @@ impl From<Box<dyn timbre_kernel::Failure>> for ArtErr {
     }
 }
 
-fn resolve_art_id(ctx: &Ctx, user: Option<&UserName>, raw_id: &str) -> Result<String, ArtErr> {
+fn resolve_art_id(
+    ctx: &Ctx,
+    user: Option<&UserName>,
+    raw_id: &str,
+) -> Result<(String, &'static [u8]), ArtErr> {
     if ids::is_art_id(raw_id) {
-        return Ok(raw_id.to_owned());
+        return Ok((raw_id.to_owned(), HASHED_CACHE));
     }
     if let Some(pl_id) = raw_id.strip_prefix("pl-") {
         let Some(actor) = user else {
@@ -204,26 +234,43 @@ fn resolve_art_id(ctx: &Ctx, user: Option<&UserName>, raw_id: &str) -> Result<St
                 actor,
                 pl_id,
                 PageRequest {
-                    limit: 1,
+                    limit: MAX_PLAYLIST_ART_LOOKAHEAD,
                     cursor: None,
                 },
             )
             .map_err(|_| ArtErr::NotFound)?;
-        let first = detail.entries.items.first().ok_or(ArtErr::NotFound)?;
-        let track = catalog.track(ctx, first).map_err(|_| ArtErr::NotFound)?;
-        return track.cover_art.ok_or(ArtErr::NotFound);
+        if detail.entries.items.is_empty() {
+            return Err(ArtErr::NotFound);
+        }
+        let ids: Vec<&str> = detail.entries.items.iter().map(String::as_str).collect();
+        let tracks = catalog
+            .tracks(
+                ctx,
+                &ids,
+                PageRequest {
+                    limit: ids.len(),
+                    cursor: None,
+                },
+            )
+            .map_err(|_| ArtErr::NotFound)?;
+        let art = tracks
+            .items
+            .into_iter()
+            .find_map(|track| track.cover_art)
+            .ok_or(ArtErr::NotFound)?;
+        return Ok((art, REVALIDATE_CACHE));
     }
     let Some(catalog) = ctx.ports().get::<dyn Catalog>() else {
         return Err(ArtErr::NotFound);
     };
     if let Some(folder_id) = ids::parse_folder(raw_id) {
-        return folder_art(ctx, catalog.as_ref(), folder_id);
+        return folder_art(ctx, catalog.as_ref(), folder_id).map(|id| (id, REVALIDATE_CACHE));
     }
     let page = PageRequest {
         limit: 1,
         cursor: None,
     };
-    match ids::parse_entity(raw_id) {
+    let art = match ids::parse_entity(raw_id) {
         Some(EntityRef::Album(id)) => catalog
             .album(ctx, id, page)
             .ok()
@@ -240,7 +287,8 @@ fn resolve_art_id(ctx: &Ctx, user: Option<&UserName>, raw_id: &str) -> Result<St
             .and_then(|d| d.artist.cover_art)
             .ok_or(ArtErr::NotFound),
         None => Err(ArtErr::NotFound),
-    }
+    }?;
+    Ok((art, REVALIDATE_CACHE))
 }
 
 /// A folder shows the art of its first audio file, as `getMusicDirectory`
@@ -272,23 +320,4 @@ fn folder_art(ctx: &Ctx, catalog: &dyn Catalog, folder_id: &str) -> Result<Strin
         .ok()
         .and_then(|t| t.cover_art)
         .ok_or(ArtErr::NotFound)
-}
-
-fn etag_matches(header: &[u8], raw_etag: &str) -> bool {
-    let Ok(text) = std::str::from_utf8(header) else {
-        return false;
-    };
-    for part in text.split(',') {
-        let trimmed = part.trim();
-        if trimmed == "*" {
-            return true;
-        }
-        let unweak = trimmed.strip_prefix("W/").unwrap_or(trimmed);
-        if let Some(inner) = unweak.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
-            && inner == raw_etag
-        {
-            return true;
-        }
-    }
-    false
 }

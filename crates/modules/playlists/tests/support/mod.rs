@@ -20,7 +20,8 @@ use timbre_kernel::page::{Page, PageRequest, Window};
 use timbre_kernel::playlists::Playlists;
 use timbre_kernel::testing::Shared;
 use timbre_kernel::{
-    Ctx, Fallible, Format, Kernel, LogFilter, Logger, Port, Registry, Resources, ThreadRuntime,
+    Ctx, Fallible, Format, Kernel, LogFilter, Logger, Port, Registry, Resources, SyncCursor,
+    ThreadRuntime,
 };
 
 #[derive(Default)]
@@ -75,6 +76,8 @@ fn stub_track(id: &str, duration: Duration) -> Track {
         channels: None,
         bit_depth: None,
         suffix: "flac".to_owned(),
+        container: Some("flac".to_owned()),
+        codec: Some("flac".to_owned()),
         validator: None,
         created: UNIX_EPOCH,
     }
@@ -159,7 +162,7 @@ impl Catalog for FakeCatalog {
     fn start_scan(&self, _: &Ctx, _: bool) -> Fallible<ScanStatus> {
         unreachable!()
     }
-    fn sync_since(&self, _: &Ctx, _: u64, _: usize) -> Fallible<CatalogSyncPage> {
+    fn sync_since(&self, _: &Ctx, _: SyncCursor, _: usize) -> Fallible<CatalogSyncPage> {
         unreachable!()
     }
 }

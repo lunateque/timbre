@@ -205,6 +205,10 @@ pub struct TrackWire {
     pub bit_depth: Option<u8>,
     /// Lowercase source file extension.
     pub suffix: String,
+    /// Canonical file container identifier (e.g. `"flac"`, `"mp4"`, `"ogg"`), when known.
+    pub container: Option<String>,
+    /// Canonical audio codec identifier (e.g. `"flac"`, `"aac"`, `"alac"`, `"opus"`), when known.
+    pub codec: Option<String>,
     /// Deterministic catalog file validator derived from `(mtime, size)`.
     pub validator: Option<String>,
     /// First-indexed timestamp in Unix milliseconds.

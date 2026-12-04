@@ -31,7 +31,11 @@ none, which serves the original file. `maxBitRate=0` counts as absent, since
 clients send it when their user set no limit. A format forces a transcode as
 the client parameter does, and `raw` serves the original whatever the cap; a
 cap alone transcodes only a source above it, to Opus. No decision looks at the
-client name or user agent.
+client name or user agent. `getCoverArt` evaluates `If-None-Match` through
+`timbre-edge-byteserve`, enforces the cached-file size cap on both `GET` and
+`HEAD`, resolves `pl-<id>` across up to 20 tracks, and sets
+`Cache-Control: private, max-age=300, must-revalidate` for non-content-hashed
+artwork ids (`pl-*`, `fd-*`, and entity ids).
 
 ## Signals
 

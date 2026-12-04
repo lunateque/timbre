@@ -155,6 +155,8 @@ pub fn track_wire(track: Track) -> TrackWire {
         channels: track.channels,
         bit_depth: track.bit_depth,
         suffix: track.suffix,
+        container: track.container,
+        codec: track.codec,
         validator: track.validator,
         created_at_ms: to_unix_ms(track.created),
     }

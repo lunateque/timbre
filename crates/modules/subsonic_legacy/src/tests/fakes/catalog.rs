@@ -233,7 +233,7 @@ impl Catalog for FakeCatalog {
     fn sync_since(
         &self,
         _ctx: &Ctx,
-        _since: u64,
+        _cursor: timbre_kernel::SyncCursor,
         _limit: usize,
     ) -> Fallible<timbre_kernel::catalog::CatalogSyncPage> {
         unreachable!()
@@ -323,6 +323,8 @@ fn sample_track(id: &str, title: &str, album_id: &str, album: &str, artist: &str
         channels: Some(2),
         bit_depth: Some(16),
         suffix: "flac".to_owned(),
+        container: Some("flac".to_owned()),
+        codec: Some("flac".to_owned()),
         validator: None,
         created: UNIX_EPOCH + Duration::from_secs(1_700_000_000),
     }

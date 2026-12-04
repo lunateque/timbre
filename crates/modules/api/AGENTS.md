@@ -6,7 +6,12 @@ Thin, removable native HTTP/JSON API module serving `/api/v1/...`. Owns no
 tables, migrations, or business logic: every route translates HTTP requests and
 JSON payloads directly against kernel ports (`Catalog`, `Media`, `Artwork`,
 `Folders`, `Playlists`, `Activity`, `Directory`, `DeviceControl`) using
-`timbre-edge-api` and `timbre-edge-byteserve`.
+`timbre-edge-api` and `timbre-edge-byteserve` (including shared RFC 9110
+`If-None-Match` evaluation, multi-track `pl-<id>` artwork lookahead, strict
+`SyncCursor` bootstrap/delta pagination, and conservative `/decision`
+capabilities where omitted `direct_play_codecs` only direct-plays under
+explicit `StreamFormat::Raw` and forced `StreamFormat::Transcode` overrides
+`transcode_targets`).
 
 ## Ports
 

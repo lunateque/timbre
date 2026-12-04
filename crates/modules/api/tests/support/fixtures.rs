@@ -181,6 +181,8 @@ pub(crate) fn sample_track() -> Track {
         channels: Some(2),
         bit_depth: Some(16),
         suffix: "flac".to_owned(),
+        container: Some("flac".to_owned()),
+        codec: Some("flac".to_owned()),
         validator: Some("deadbeef01".to_owned()),
         created: UNIX_EPOCH + Duration::from_secs(1_700_000_000),
     }

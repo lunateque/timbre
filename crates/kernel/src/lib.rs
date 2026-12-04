@@ -59,6 +59,7 @@ mod resources;
 pub mod route;
 mod runtime;
 mod secret;
+pub mod sync;
 pub mod text;
 
 pub mod failures;
@@ -90,6 +91,7 @@ pub use resources::Resources;
 pub use route::{Matched, RouteHandler, RouteMatch};
 pub use runtime::{Runtime, ThreadRuntime};
 pub use secret::{REDACTED, Secret};
+pub use sync::SyncCursor;
 
 #[cfg(test)]
 mod tests {

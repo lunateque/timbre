@@ -1,4 +1,4 @@
-//! Keyset-paginated delta sync read path (`Playlists::sync_since`).
+//! Keyset-paginated bootstrap and delta sync read path (`Playlists::sync_since`).
 
 use crate::config::shared_db;
 use crate::failures::PlaylistsFailure;
@@ -13,7 +13,7 @@ use timbre_edge_sqlite::rusqlite::{Connection, params};
 use timbre_kernel::identity::UserName;
 use timbre_kernel::page::Window;
 use timbre_kernel::playlists::{PlaylistSyncPage, PlaylistTombstone};
-use timbre_kernel::{Ctx, Fallible, log};
+use timbre_kernel::{Ctx, Fallible, SyncCursor, log};
 
 enum RawChange {
     Row(PlaylistRow),
@@ -28,18 +28,21 @@ enum Entry {
 fn collect_visible_changes(
     sql: &Connection,
     actor: &UserName,
-    since: i64,
+    after: i64,
+    ceiling: i64,
     fetch: i64,
+    include_tombstones: bool,
 ) -> Fallible<Vec<(u64, RawChange)>> {
     let mut changes: Vec<(u64, RawChange)> = Vec::new();
     for (seq, row) in all(
         sql,
         &format!(
             "SELECT {}, change_seq FROM playlists_lists \
-             WHERE owner = ?1 AND change_seq > ?2 ORDER BY change_seq ASC, id ASC LIMIT ?3",
+             WHERE owner = ?1 AND change_seq > ?2 AND change_seq <= ?3 \
+             ORDER BY change_seq ASC, id ASC LIMIT ?4",
             store::COLUMNS
         ),
-        params![actor.as_str(), since, fetch],
+        params![actor.as_str(), after, ceiling, fetch],
         |r| Ok((u64_col(r, 7)?, map_row(r)?)),
     )? {
         changes.push((seq, RawChange::Row(row)));
@@ -48,106 +51,205 @@ fn collect_visible_changes(
         sql,
         &format!(
             "SELECT {}, change_seq FROM playlists_lists \
-             WHERE public = 1 AND owner != ?1 AND change_seq > ?2 \
-             ORDER BY change_seq ASC, id ASC LIMIT ?3",
+             WHERE public = 1 AND owner != ?1 AND change_seq > ?2 AND change_seq <= ?3 \
+             ORDER BY change_seq ASC, id ASC LIMIT ?4",
             store::COLUMNS
         ),
-        params![actor.as_str(), since, fetch],
+        params![actor.as_str(), after, ceiling, fetch],
         |r| Ok((u64_col(r, 7)?, map_row(r)?)),
     )? {
         changes.push((seq, RawChange::Row(row)));
     }
-    for (seq, id) in all(
-        sql,
-        "SELECT seq, playlist_id FROM playlists_tombstones \
-         WHERE audience = 'all' AND seq > ?1 ORDER BY seq ASC LIMIT ?2",
-        params![since, fetch],
-        |r| Ok((u64_col(r, 0)?, r.get::<_, String>(1)?)),
-    )? {
-        changes.push((seq, RawChange::Tombstone(id)));
-    }
-    for (seq, id) in all(
-        sql,
-        "SELECT seq, playlist_id FROM playlists_tombstones \
-         WHERE owner = ?1 AND audience = 'owner' AND seq > ?2 ORDER BY seq ASC LIMIT ?3",
-        params![actor.as_str(), since, fetch],
-        |r| Ok((u64_col(r, 0)?, r.get::<_, String>(1)?)),
-    )? {
-        changes.push((seq, RawChange::Tombstone(id)));
-    }
-    for (seq, id) in all(
-        sql,
-        "SELECT seq, playlist_id FROM playlists_tombstones \
-         WHERE audience = 'others' AND owner != ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3",
-        params![actor.as_str(), since, fetch],
-        |r| Ok((u64_col(r, 0)?, r.get::<_, String>(1)?)),
-    )? {
-        changes.push((seq, RawChange::Tombstone(id)));
+    if include_tombstones {
+        for (seq, id) in all(
+            sql,
+            "SELECT seq, playlist_id FROM playlists_tombstones \
+             WHERE audience = 'all' AND seq > ?1 ORDER BY seq ASC LIMIT ?2",
+            params![after, fetch],
+            |r| Ok((u64_col(r, 0)?, r.get::<_, String>(1)?)),
+        )? {
+            changes.push((seq, RawChange::Tombstone(id)));
+        }
+        for (seq, id) in all(
+            sql,
+            "SELECT seq, playlist_id FROM playlists_tombstones \
+             WHERE owner = ?1 AND audience = 'owner' AND seq > ?2 ORDER BY seq ASC LIMIT ?3",
+            params![actor.as_str(), after, fetch],
+            |r| Ok((u64_col(r, 0)?, r.get::<_, String>(1)?)),
+        )? {
+            changes.push((seq, RawChange::Tombstone(id)));
+        }
+        for (seq, id) in all(
+            sql,
+            "SELECT seq, playlist_id FROM playlists_tombstones \
+             WHERE audience = 'others' AND owner != ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3",
+            params![actor.as_str(), after, fetch],
+            |r| Ok((u64_col(r, 0)?, r.get::<_, String>(1)?)),
+        )? {
+            changes.push((seq, RawChange::Tombstone(id)));
+        }
     }
     Ok(changes)
 }
 
-/// Keyset-paginated delta sync of playlists and tombstones visible to `actor`.
-pub(crate) fn sync_since(
-    ctx: &Ctx,
-    actor: &UserName,
-    since: u64,
-    limit: usize,
-) -> Fallible<PlaylistSyncPage> {
-    check_actor(ctx, actor)?;
+fn check_sync_args(cursor: SyncCursor, limit: usize) -> Fallible {
     if limit == 0 {
         return Err(
             PlaylistsFailure::InvalidInput("Sync limit must be between 1 and 500.").boxed(),
         );
     }
     Window::check_limit(limit)?;
-    let since_i64 = i64::try_from(since).unwrap_or(i64::MAX);
+    if let SyncCursor::Bootstrap {
+        after_seq,
+        snapshot_seq,
+    } = cursor
+        && after_seq > snapshot_seq
+    {
+        return Err(PlaylistsFailure::InvalidInput("Invalid sync cursor.").boxed());
+    }
+    Ok(())
+}
+
+struct SyncSelection {
+    latest_seq: u64,
+    next_cursor: SyncCursor,
+    has_more: bool,
+    reset_required: bool,
+    selected: Vec<(u64, Entry)>,
+}
+
+fn select_sync_page(
+    sql: &Connection,
+    actor: &UserName,
+    cursor: SyncCursor,
+    limit: usize,
+) -> Fallible<SyncSelection> {
+    let (latest_seq, shared_pruned): (u64, u64) = sql
+        .prepare_cached("SELECT seq, pruned_through_seq FROM playlists_sync WHERE id = 1")
+        .map_err(query_error)?
+        .query_row([], |row| Ok((u64_col(row, 0)?, u64_col(row, 1)?)))
+        .map_err(query_error)?;
+    let owner_pruned = optional(
+        sql,
+        "SELECT pruned_through_seq FROM playlists_owner_sync WHERE owner = ?1",
+        params![actor.as_str()],
+        |row| u64_col(row, 0),
+    )?
+    .unwrap_or(0);
+    let effective_pruned = shared_pruned.max(owner_pruned);
     let fetch = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
 
-    let (latest_seq, next_since, has_more, reset_required, selected) =
-        shared_db(ctx)?.get(ctx)?.read_transaction(|sql| {
-            let (latest_seq, shared_pruned): (u64, u64) = sql
-                .prepare_cached("SELECT seq, pruned_through_seq FROM playlists_sync WHERE id = 1")
-                .map_err(query_error)?
-                .query_row([], |row| Ok((u64_col(row, 0)?, u64_col(row, 1)?)))
-                .map_err(query_error)?;
-            let owner_pruned = optional(
-                sql,
-                "SELECT pruned_through_seq FROM playlists_owner_sync WHERE owner = ?1",
-                params![actor.as_str()],
-                |row| u64_col(row, 0),
-            )?
-            .unwrap_or(0);
-            let effective_pruned = shared_pruned.max(owner_pruned);
-            if since > 0 && (since < effective_pruned || since > latest_seq) {
-                return Ok((latest_seq, 0, false, true, Vec::new()));
+    let (changes, has_more, next_cursor) = match cursor {
+        SyncCursor::Bootstrap {
+            after_seq,
+            snapshot_seq,
+        } => {
+            if snapshot_seq > 0 && (snapshot_seq < effective_pruned || snapshot_seq > latest_seq) {
+                return Ok(SyncSelection {
+                    latest_seq,
+                    next_cursor: SyncCursor::START,
+                    has_more: false,
+                    reset_required: true,
+                    selected: Vec::new(),
+                });
             }
-            let mut changes = collect_visible_changes(sql, actor, since_i64, fetch)?;
+            let anchor = if snapshot_seq == 0 {
+                latest_seq
+            } else {
+                snapshot_seq
+            };
+            let after_i64 = i64::try_from(after_seq).unwrap_or(i64::MAX);
+            let ceiling_i64 = i64::try_from(anchor).unwrap_or(i64::MAX);
+            let mut changes =
+                collect_visible_changes(sql, actor, after_i64, ceiling_i64, fetch, false)?;
+            changes.sort_by_key(|(seq, _)| *seq);
+            if changes.len() > limit {
+                changes.truncate(limit);
+                let last_seq = changes.last().map_or(after_seq, |(seq, _)| *seq);
+                (
+                    changes,
+                    true,
+                    SyncCursor::Bootstrap {
+                        after_seq: last_seq,
+                        snapshot_seq: anchor,
+                    },
+                )
+            } else {
+                let next = if anchor == 0 {
+                    SyncCursor::START
+                } else {
+                    SyncCursor::Delta(anchor)
+                };
+                (changes, latest_seq > anchor, next)
+            }
+        }
+        SyncCursor::Delta(since) => {
+            if since < effective_pruned || since > latest_seq {
+                return Ok(SyncSelection {
+                    latest_seq,
+                    next_cursor: SyncCursor::START,
+                    has_more: false,
+                    reset_required: true,
+                    selected: Vec::new(),
+                });
+            }
+            let since_i64 = i64::try_from(since).unwrap_or(i64::MAX);
+            let mut changes =
+                collect_visible_changes(sql, actor, since_i64, i64::MAX, fetch, true)?;
             changes.sort_by_key(|(seq, _)| *seq);
             let has_more = changes.len() > limit;
             changes.truncate(limit);
-            let next_since = if has_more {
-                changes.last().map_or(since, |(seq, _)| *seq)
+            let next = if has_more {
+                SyncCursor::Delta(changes.last().map_or(since, |(seq, _)| *seq))
             } else {
-                latest_seq
+                SyncCursor::Delta(latest_seq)
             };
-            let mut selected = Vec::with_capacity(changes.len());
-            for (seq, change) in changes {
-                match change {
-                    RawChange::Row(row) => {
-                        let counts = store::entry_counts_of(sql, &row.id)?;
-                        selected.push((seq, Entry::Playlist(row, counts)));
-                    }
-                    RawChange::Tombstone(id) => selected.push((seq, Entry::Tombstone(id))),
-                }
-            }
-            Ok((latest_seq, next_since, has_more, false, selected))
-        })?;
+            (changes, has_more, next)
+        }
+    };
 
-    if reset_required {
+    let mut selected = Vec::with_capacity(changes.len());
+    for (seq, change) in changes {
+        match change {
+            RawChange::Row(row) => {
+                let counts = store::entry_counts_of(sql, &row.id)?;
+                selected.push((seq, Entry::Playlist(row, counts)));
+            }
+            RawChange::Tombstone(id) => selected.push((seq, Entry::Tombstone(id))),
+        }
+    }
+    Ok(SyncSelection {
+        latest_seq,
+        next_cursor,
+        has_more,
+        reset_required: false,
+        selected,
+    })
+}
+
+/// Keyset-paginated bootstrap or delta sync of playlists and tombstones visible
+/// to `actor`.
+pub(crate) fn sync_since(
+    ctx: &Ctx,
+    actor: &UserName,
+    cursor: SyncCursor,
+    limit: usize,
+) -> Fallible<PlaylistSyncPage> {
+    check_actor(ctx, actor)?;
+    check_sync_args(cursor, limit)?;
+    let normalized = match cursor {
+        SyncCursor::Delta(0) => SyncCursor::START,
+        other => other,
+    };
+
+    let selection = shared_db(ctx)?
+        .get(ctx)?
+        .read_transaction(|sql| select_sync_page(sql, actor, normalized, limit))?;
+
+    if selection.reset_required {
         return Ok(PlaylistSyncPage {
-            latest_seq,
-            next_since: 0,
+            latest_seq: selection.latest_seq,
+            next_cursor: SyncCursor::START,
             has_more: false,
             reset_required: true,
             playlists: Vec::new(),
@@ -155,13 +257,19 @@ pub(crate) fn sync_since(
         });
     }
 
-    hydrate_sync_page(ctx, latest_seq, next_since, has_more, selected)
+    hydrate_sync_page(
+        ctx,
+        selection.latest_seq,
+        selection.next_cursor,
+        selection.has_more,
+        selection.selected,
+    )
 }
 
 fn hydrate_sync_page(
     ctx: &Ctx,
     latest_seq: u64,
-    next_since: u64,
+    next_cursor: SyncCursor,
     has_more: bool,
     selected: Vec<(u64, Entry)>,
 ) -> Fallible<PlaylistSyncPage> {
@@ -202,7 +310,7 @@ fn hydrate_sync_page(
 
     Ok(PlaylistSyncPage {
         latest_seq,
-        next_since,
+        next_cursor,
         has_more,
         reset_required: false,
         playlists,

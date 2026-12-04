@@ -18,7 +18,7 @@ use timbre_kernel::clock::now_unix_millis;
 use timbre_kernel::directory::Directory;
 use timbre_kernel::identity::UserName;
 use timbre_kernel::page::{MAX_PAGE_LIMIT, Page, PageRequest, Window};
-use timbre_kernel::{Ctx, Fallible, log};
+use timbre_kernel::{Ctx, Fallible, SyncCursor, log};
 
 fn checked_sorted_ids<'a>(ids: &[&'a str]) -> Fallible<Vec<&'a str>> {
     Window::check_limit(ids.len())?;
@@ -371,13 +371,17 @@ impl Activity for ActivityModule {
         &self,
         ctx: &Ctx,
         user: &UserName,
-        since: u64,
+        cursor: SyncCursor,
         limit: usize,
     ) -> Fallible<ActivitySyncPage> {
         check_actor(ctx, user)?;
-        store::sync_read::check_sync_limit(limit)?;
-        shared_db(ctx)?
+        store::sync_read::check_sync_args(cursor, limit)?;
+        let mut page = shared_db(ctx)?
             .get(ctx)?
-            .read_transaction(|sql| store::sync_read::sync_since(sql, user, since, limit))
+            .read_transaction(|sql| store::sync_read::sync_since(sql, user, cursor, limit))?;
+        if let Some(queue) = page.play_queue.take() {
+            page.play_queue = playback::filter_play_queue(ctx, queue)?;
+        }
+        Ok(page)
     }
 }

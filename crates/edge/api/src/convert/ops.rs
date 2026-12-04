@@ -105,7 +105,7 @@ pub fn playlist_summary_wire(summary: PlaylistSummary) -> PlaylistSummaryWire {
 pub fn catalog_sync_wire(page: CatalogSyncPage) -> CatalogSyncWire {
     CatalogSyncWire {
         latest_seq: page.latest_seq,
-        next_since: page.next_since,
+        next_cursor: page.next_cursor.encode(),
         has_more: page.has_more,
         reset_required: page.reset_required,
         artists: page.artists.into_iter().map(artist_wire).collect(),
@@ -128,7 +128,7 @@ pub fn catalog_sync_wire(page: CatalogSyncPage) -> CatalogSyncWire {
 pub fn playlist_sync_wire(page: PlaylistSyncPage) -> PlaylistSyncWire {
     PlaylistSyncWire {
         latest_seq: page.latest_seq,
-        next_since: page.next_since,
+        next_cursor: page.next_cursor.encode(),
         has_more: page.has_more,
         reset_required: page.reset_required,
         playlists: page
@@ -152,7 +152,7 @@ pub fn playlist_sync_wire(page: PlaylistSyncPage) -> PlaylistSyncWire {
 pub fn activity_sync_wire(page: ActivitySyncPage) -> ActivitySyncWire {
     ActivitySyncWire {
         latest_seq: page.latest_seq,
-        next_since: page.next_since,
+        next_cursor: page.next_cursor.encode(),
         has_more: page.has_more,
         reset_required: page.reset_required,
         stars: page

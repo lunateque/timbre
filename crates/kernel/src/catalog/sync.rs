@@ -1,5 +1,6 @@
 use super::metadata::{Album, Artist};
 use super::song::Track;
+use crate::SyncCursor;
 
 /// Which catalog entity a sync tombstone removes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -29,17 +30,17 @@ pub struct CatalogTombstone {
 pub struct CatalogSyncPage {
     /// Highest committed sequence number in the catalog snapshot.
     pub latest_seq: u64,
-    /// Sequence cursor to pass as `since` on the next call.
+    /// Cursor to pass on the next call.
     ///
-    /// When `reset_required` is `true`, this is `0`; when `has_more` is `true`,
-    /// this is the highest sequence included in this page; when `has_more` is
-    /// `false`, this equals `latest_seq`.
-    pub next_since: u64,
-    /// Whether more changes remain after `next_since` in this snapshot.
+    /// When `reset_required` is `true`, this is [`SyncCursor::START`]; during
+    /// multi-page bootstrap it advances through `Bootstrap { after_seq, snapshot_seq }`
+    /// and transitions to `Delta(snapshot_seq)` once the live baseline completes.
+    pub next_cursor: SyncCursor,
+    /// Whether more changes remain after `next_cursor` in this snapshot.
     pub has_more: bool,
-    /// `true` when `since` falls behind pruned tombstones or exceeds
+    /// `true` when the cursor falls behind pruned tombstones or exceeds
     /// `latest_seq`; callers must clear local catalog state and re-sync from
-    /// `since = 0`.
+    /// [`SyncCursor::START`].
     pub reset_required: bool,
     /// Artists created or updated after `since`.
     pub artists: Vec<Artist>,

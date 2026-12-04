@@ -33,14 +33,17 @@ Every artist, album and track write stamps a strictly increasing `change_seq`,
 and deletions (including albums replaced by regrouping) append deduplicated,
 bounded entries to `library_tombstones` (tracked by `library_state.tombstone_count`
 and `pruned_through_seq` without full-table counts) for keyset-paginated
-`Catalog::sync_since`. `sync_since` accepts `limit` in `1..=500` (`0` returns
-`400 library.invalid_input`) and sets `reset_required` when a non-zero cursor
-falls behind `pruned_through_seq` or exceeds `latest_seq`. Each `Track` exposes
-a deterministic lowercase hex catalog cache `validator` derived from its scanned
-`(mtime, size)` (distinct from live HTTP `ETag`) so clients detect in-place
-file replacements. Enhanced LRC lines preserve any non-empty leading untagged
-text before the first inline `<mm:ss.xx>` cue as the first `WordCue` inheriting
-the line start timestamp.
+`Catalog::sync_since`. `sync_since` accepts a `SyncCursor` (tombstone-free
+multi-page `Bootstrap { after_seq, snapshot_seq }` anchored at `snapshot_seq`
+before transitioning to `Delta(snapshot_seq)`) and `limit` in `1..=500` (`0`
+or `after_seq > snapshot_seq` returns `400 library.invalid_input`), setting
+`reset_required` when a `Delta` cursor or bootstrap anchor falls behind
+`pruned_through_seq` or exceeds `latest_seq`. Each `Track` exposes canonical
+`container` and `codec` identifiers alongside a deterministic lowercase hex
+catalog cache `validator` derived from its scanned `(mtime, size)` (distinct
+from live HTTP `ETag`) so clients detect in-place file replacements. Enhanced
+LRC lines preserve any non-empty leading untagged text before the first inline
+`<mm:ss.xx>` cue as the first `WordCue` inheriting the line start timestamp.
 
 ## Ports
 

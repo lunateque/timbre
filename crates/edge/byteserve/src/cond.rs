@@ -22,9 +22,14 @@ pub fn has_if_none_match(headers: &[(String, Vec<u8>)]) -> bool {
         .any(|(name, _)| name.eq_ignore_ascii_case("if-none-match"))
 }
 
-/// Evaluate `If-None-Match` using RFC 9110 weak comparison (`W/"x"` matches `"x"`).
+/// Evaluate `If-None-Match` using RFC 9110 weak comparison (`W/"x"` matches `"x"`)
+/// against an unquoted opaque entity tag value.
+///
+/// Only a single `If-None-Match: *` header matches unconditionally; a wildcard
+/// combined with other tags (such as `"wrong", *`) or across multiple headers
+/// does not match.
 #[must_use]
-pub fn if_none_match(headers: &[(String, Vec<u8>)], validator: &AssetValidator) -> bool {
+pub fn if_none_match_etag(headers: &[(String, Vec<u8>)], etag: &str) -> bool {
     let mut total = 0usize;
     let mut count = 0usize;
     let mut single_star = false;
@@ -44,13 +49,19 @@ pub fn if_none_match(headers: &[(String, Vec<u8>)], validator: &AssetValidator) 
     if count == 1 && single_star {
         return true;
     }
-    let expected = validator.as_str().as_bytes();
+    let expected = etag.as_bytes();
     for (name, value) in headers {
         if name.eq_ignore_ascii_case("if-none-match") && matches_etag_list(value, expected) {
             return true;
         }
     }
     false
+}
+
+/// Evaluate `If-None-Match` using RFC 9110 weak comparison (`W/"x"` matches `"x"`).
+#[must_use]
+pub fn if_none_match(headers: &[(String, Vec<u8>)], validator: &AssetValidator) -> bool {
+    if_none_match_etag(headers, validator.as_str())
 }
 
 /// Evaluate `If-Modified-Since` (caller checks `If-None-Match` is absent first).
@@ -178,4 +189,45 @@ fn trim_ows_bytes(mut bytes: &[u8]) -> &[u8] {
         }
     }
     bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::if_none_match_etag;
+
+    fn hdrs(pairs: &[(&str, &str)]) -> Vec<(String, Vec<u8>)> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), v.as_bytes().to_vec()))
+            .collect()
+    }
+
+    #[test]
+    fn if_none_match_etag_requires_standalone_wildcard_and_caps_total_bytes() {
+        assert!(if_none_match_etag(&hdrs(&[("If-None-Match", "*")]), "abc"));
+        assert!(if_none_match_etag(
+            &hdrs(&[("If-None-Match", " \t * \t ")]),
+            "abc"
+        ));
+        assert!(!if_none_match_etag(
+            &hdrs(&[("If-None-Match", r#""wrong", *"#)]),
+            "abc"
+        ));
+        assert!(!if_none_match_etag(
+            &hdrs(&[("If-None-Match", "*"), ("If-None-Match", r#""wrong""#)]),
+            "abc"
+        ));
+        assert!(if_none_match_etag(
+            &hdrs(&[
+                ("If-None-Match", r#""wrong""#),
+                ("If-None-Match", r#"W/"abc""#)
+            ]),
+            "abc"
+        ));
+        let huge = format!("\"{}\", \"abc\"", "x".repeat(4100));
+        assert!(!if_none_match_etag(
+            &hdrs(&[("If-None-Match", &huge)]),
+            "abc"
+        ));
+    }
 }

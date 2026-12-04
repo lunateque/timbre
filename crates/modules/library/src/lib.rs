@@ -19,6 +19,7 @@ mod scan;
 mod search;
 mod store;
 mod sync;
+mod sync_read;
 mod tree;
 mod views;
 

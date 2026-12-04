@@ -67,6 +67,48 @@ impl MockDirectory {
                 revoked: false,
             },
         );
+        map.insert(
+            "dev_raw".to_owned(),
+            StoredDevice {
+                owner: UserName::normalize("alice").unwrap(),
+                device: DirectoryDevice {
+                    id: "dev_raw".to_owned(),
+                    key_prefix: "tk_rw".to_owned(),
+                    label: "DAC".to_owned(),
+                    created: UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
+                    last_used: None,
+                    last_client: None,
+                    expires: None,
+                    stream: StreamProfile {
+                        max_bitrate_kbps: None,
+                        format: Some(timbre_kernel::directory::StreamFormat::Raw),
+                    },
+                },
+                revoked: false,
+            },
+        );
+        map.insert(
+            "dev_opus".to_owned(),
+            StoredDevice {
+                owner: UserName::normalize("alice").unwrap(),
+                device: DirectoryDevice {
+                    id: "dev_opus".to_owned(),
+                    key_prefix: "tk_op".to_owned(),
+                    label: "Mobile Opus".to_owned(),
+                    created: UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
+                    last_used: None,
+                    last_client: None,
+                    expires: None,
+                    stream: StreamProfile {
+                        max_bitrate_kbps: Some(160),
+                        format: Some(timbre_kernel::directory::StreamFormat::Transcode(
+                            timbre_kernel::media::TargetCodec::Opus,
+                        )),
+                    },
+                },
+                revoked: false,
+            },
+        );
         Self {
             devices: Mutex::new(map),
         }
@@ -162,6 +204,8 @@ impl CredentialProvider for StubProvider {
                     let (user_name, perms, dev_id) = match raw.as_str() {
                         "alice_key" => ("alice", vec![LISTEN, SCAN_PERM], "dev_alice"),
                         "bob_key" => ("bob", vec![LISTEN], "dev_bob"),
+                        "raw_key" => ("alice", vec![LISTEN], "dev_raw"),
+                        "opus_key" => ("alice", vec![LISTEN], "dev_opus"),
                         // Simulates a buggy provider claiming a foreign device id.
                         "mismatched_dev_key" => ("alice", vec![LISTEN], "dev_bob"),
                         "nolisten_key" => ("charlie", vec![], "dev_alice"),

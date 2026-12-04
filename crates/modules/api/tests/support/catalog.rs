@@ -16,7 +16,7 @@ use timbre_kernel::catalog::{
     CatalogSyncPage, CatalogTombstone, Genre, LyricLine, Lyrics, MediaSource, OpenedMedia,
     RandomTracksFilter, ScanStatus, SearchResults, SearchWindows, Track, WordCue,
 };
-use timbre_kernel::{Ctx, Fallible, Page, PageRequest, Port};
+use timbre_kernel::{Ctx, Fallible, Page, PageRequest, Port, SyncCursor};
 
 pub(crate) struct MockCatalog {
     pub(crate) sync_reset_below: Mutex<u64>,
@@ -79,10 +79,21 @@ impl Catalog for MockCatalog {
     }
 
     fn tracks(&self, _: &Ctx, ids: &[&str], _: PageRequest<'_>) -> Fallible<Page<Track>> {
+        if ids.contains(&"tr_err500") {
+            return Err(StubFailure::storage_error(500));
+        }
         let items = ids
             .iter()
-            .filter(|&&id| id == "tr1")
-            .map(|_| sample_track())
+            .filter_map(|&id| match id {
+                "tr1" => Some(sample_track()),
+                "tr_no_art" => {
+                    let mut t = sample_track();
+                    "tr_no_art".clone_into(&mut t.id);
+                    t.cover_art = None;
+                    Some(t)
+                }
+                _ => None,
+            })
             .collect();
         Ok(Page { items, next: None })
     }
@@ -207,8 +218,13 @@ impl Catalog for MockCatalog {
             "tr1" => ("flac", "flac", 900),
             "tr_mp4_flac" => ("mp4", "flac", 900),
             "tr_mp4_mp3" => ("mp4", "mp3", 320),
+            "tr_wav_mp3" => ("wav", "mp3", 320),
+            "tr_aiff_mp3" => ("aiff", "mp3", 320),
             "tr_aiff_alac" => ("aiff", "alac", 850),
+            "tr_aiff_pcm" => ("aiff", "pcm", 1411),
             "tr_aac" => ("mp4", "aac", 128),
+            "tr_wavpack" => ("wavpack", "wavpack", 950),
+            "tr_ape" => ("ape", "ape", 900),
             _ => return Err(StubFailure::not_found()),
         };
         Ok(MediaSource {
@@ -254,61 +270,99 @@ impl Catalog for MockCatalog {
         })
     }
 
-    fn sync_since(&self, _: &Ctx, since: u64, limit: usize) -> Fallible<CatalogSyncPage> {
+    fn sync_since(&self, _: &Ctx, cursor: SyncCursor, limit: usize) -> Fallible<CatalogSyncPage> {
         let floor = *self.sync_reset_below.lock().unwrap();
-        if since > 0 && (since < floor || since > 5) {
-            return Ok(CatalogSyncPage {
-                latest_seq: 5,
-                next_since: 0,
-                has_more: false,
-                reset_required: true,
-                artists: Vec::new(),
-                albums: Vec::new(),
-                tracks: Vec::new(),
-                tombstones: Vec::new(),
-            });
+        let normalized = match cursor {
+            SyncCursor::Delta(0) => SyncCursor::START,
+            other => other,
+        };
+        let reset = || CatalogSyncPage {
+            latest_seq: 5,
+            next_cursor: SyncCursor::START,
+            has_more: false,
+            reset_required: true,
+            artists: Vec::new(),
+            albums: Vec::new(),
+            tracks: Vec::new(),
+            tombstones: Vec::new(),
+        };
+        let (after, ceiling, include_tombstones, bootstrap_anchor) = match normalized {
+            SyncCursor::Bootstrap {
+                after_seq,
+                snapshot_seq,
+            } => {
+                if snapshot_seq > 0 && (snapshot_seq < floor || snapshot_seq > 5) {
+                    return Ok(reset());
+                }
+                let anchor = if snapshot_seq == 0 { 5 } else { snapshot_seq };
+                (after_seq, anchor, false, Some(anchor))
+            }
+            SyncCursor::Delta(since) => {
+                if since < floor || since > 5 {
+                    return Ok(reset());
+                }
+                (since, 5, true, None)
+            }
+        };
+        let mut all_seqs: Vec<u64> = Vec::new();
+        for seq in [1u64, 2, 3] {
+            if seq > after && seq <= ceiling {
+                all_seqs.push(seq);
+            }
         }
-        if since == 0 && limit == 1 {
-            return Ok(CatalogSyncPage {
-                latest_seq: 5,
-                next_since: 2,
-                has_more: true,
-                reset_required: false,
-                artists: vec![sample_artist()],
-                albums: Vec::new(),
-                tracks: Vec::new(),
-                tombstones: Vec::new(),
-            });
+        if include_tombstones && 5 > after {
+            all_seqs.push(5);
         }
+        let truncated = all_seqs.len() > limit;
+        all_seqs.truncate(limit);
+        let (has_more, next_cursor) = if let Some(anchor) = bootstrap_anchor {
+            if truncated {
+                let last = all_seqs.last().copied().unwrap_or(after);
+                (
+                    true,
+                    SyncCursor::Bootstrap {
+                        after_seq: last,
+                        snapshot_seq: anchor,
+                    },
+                )
+            } else {
+                (5 > anchor, SyncCursor::Delta(anchor))
+            }
+        } else if truncated {
+            let last = all_seqs.last().copied().unwrap_or(after);
+            (true, SyncCursor::Delta(last))
+        } else {
+            (false, SyncCursor::Delta(5))
+        };
         Ok(CatalogSyncPage {
             latest_seq: 5,
-            next_since: 5,
-            has_more: false,
+            next_cursor,
+            has_more,
             reset_required: false,
-            artists: if since == 0 {
-                vec![sample_artist()]
-            } else {
-                Vec::new()
-            },
-            albums: if since < 3 {
-                vec![sample_album()]
-            } else {
-                Vec::new()
-            },
-            tracks: if since < 4 {
-                vec![sample_track()]
-            } else {
-                Vec::new()
-            },
-            tombstones: if since < 5 {
-                vec![CatalogTombstone {
+            artists: all_seqs
+                .contains(&1)
+                .then(sample_artist)
+                .into_iter()
+                .collect(),
+            albums: all_seqs
+                .contains(&2)
+                .then(sample_album)
+                .into_iter()
+                .collect(),
+            tracks: all_seqs
+                .contains(&3)
+                .then(sample_track)
+                .into_iter()
+                .collect(),
+            tombstones: all_seqs
+                .contains(&5)
+                .then(|| CatalogTombstone {
                     seq: 5,
                     kind: CatalogEntityKind::Track,
                     id: "tr_deleted".to_owned(),
-                }]
-            } else {
-                Vec::new()
-            },
+                })
+                .into_iter()
+                .collect(),
         })
     }
 }

@@ -34,11 +34,11 @@ pub(crate) fn albums(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
             cursor: cursor.as_ref(),
         };
 
-        let sort = params::opt_str(req, "sort");
+        let sort = params::opt_str(req, "sort")?;
         let genre = params::bounded_str(req, "genre")?.filter(|g| !g.is_empty());
         let from_year = params::opt_u32(req, "from_year")?;
         let to_year = params::opt_u32(req, "to_year")?;
-        let artist_id = params::opt_str(req, "artist_id");
+        let artist_id = params::opt_str(req, "artist_id")?;
         let starred = params::opt_bool(req, "starred")?;
 
         if let Some(artist) = artist_id {

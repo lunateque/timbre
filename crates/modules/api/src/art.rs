@@ -5,6 +5,7 @@ use crate::failures::ApiFailure;
 use crate::support::{ApiError, actor, from_failure, path_param, settings, try_acquire_art_permit};
 use std::io::Read as _;
 use timbre_edge_api::params;
+use timbre_edge_byteserve::if_none_match_etag;
 use timbre_kernel::artwork::{Artwork, ImageBody};
 use timbre_kernel::catalog::Catalog;
 use timbre_kernel::http::{Body, Method, Request, Response};
@@ -15,8 +16,8 @@ use timbre_kernel::{BoxFuture, Ctx, Fallible, PageRequest};
 
 /// Upper bound on artwork bytes read from a cached thumbnail file handle.
 const MAX_ART_BYTES: u64 = 32 * 1024 * 1024;
-/// Upper bound on combined `If-None-Match` header bytes inspected per request.
-const MAX_INM_BYTES: usize = 4096;
+/// Maximum playlist entries inspected when resolving `pl-<id>` cover art.
+const MAX_PLAYLIST_ART_LOOKAHEAD: usize = 20;
 /// Cache policy for content-addressed `al-<id>-<32-hex>` album artwork.
 const IMMUTABLE_CACHE: &[u8] = b"private, max-age=31536000, immutable";
 /// Cache policy for mutable artwork URLs (playlists or non-content-addressed ids).
@@ -55,11 +56,11 @@ pub(crate) fn artwork(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
             Err(err) => return Ok(err.into_response(&ctx)),
         };
         let is_head = req.method == Method::Head;
-        let inm_headers: Vec<Vec<u8>> = req
+        let inm_headers: Vec<(String, Vec<u8>)> = req
             .headers
             .iter()
             .filter(|(name, _)| name.eq_ignore_ascii_case("if-none-match"))
-            .map(|(_, value)| value.clone())
+            .cloned()
             .collect();
 
         let work_ctx = ctx.clone();
@@ -134,12 +135,12 @@ fn load_art(
     raw_id: &str,
     size: Option<u32>,
     is_head: bool,
-    inm_headers: &[Vec<u8>],
+    inm_headers: &[(String, Vec<u8>)],
 ) -> Result<ArtOutcome, ApiError> {
     let (art_id, cache) = resolve_art_id(ctx, user, raw_id)?;
     let image = artwork.image(ctx, &art_id, size)?;
     let etag = format!("\"{}\"", image.etag);
-    if inm_matches(inm_headers, &image.etag) {
+    if if_none_match_etag(inm_headers, &image.etag) {
         return Ok(ArtOutcome::NotModified { etag, cache });
     }
     let (len, bytes) = read_image_body(image.body, is_head)?;
@@ -196,19 +197,29 @@ fn resolve_art_id(
                 user,
                 pl_id,
                 PageRequest {
-                    limit: 1,
+                    limit: MAX_PLAYLIST_ART_LOOKAHEAD,
                     cursor: None,
                 },
             )
             .map_err(map_art_lookup_err)?;
-        let first = detail
-            .entries
+        if detail.entries.items.is_empty() {
+            return Err(ApiError::not_found("Artwork was not found."));
+        }
+        let ids: Vec<&str> = detail.entries.items.iter().map(String::as_str).collect();
+        let tracks = catalog
+            .tracks(
+                ctx,
+                &ids,
+                PageRequest {
+                    limit: ids.len(),
+                    cursor: None,
+                },
+            )
+            .map_err(map_art_lookup_err)?;
+        let art = tracks
             .items
-            .first()
-            .ok_or_else(|| ApiError::not_found("Artwork was not found."))?;
-        let track = catalog.track(ctx, first).map_err(map_art_lookup_err)?;
-        let art = track
-            .cover_art
+            .into_iter()
+            .find_map(|track| track.cover_art)
             .ok_or_else(|| ApiError::not_found("Artwork was not found."))?;
         return Ok((art, REVALIDATE_CACHE));
     }
@@ -249,34 +260,4 @@ fn read_image_body(body: ImageBody, is_head: bool) -> Result<(u64, Vec<u8>), Api
             Ok((len, data))
         }
     }
-}
-
-fn inm_matches(headers: &[Vec<u8>], raw_etag: &str) -> bool {
-    let mut total = 0usize;
-    for header in headers {
-        total = total.saturating_add(header.len());
-        if total > MAX_INM_BYTES {
-            return false;
-        }
-    }
-    headers.iter().any(|header| etag_matches(header, raw_etag))
-}
-
-fn etag_matches(header: &[u8], raw_etag: &str) -> bool {
-    let Ok(text) = std::str::from_utf8(header) else {
-        return false;
-    };
-    for part in text.split(',') {
-        let trimmed = part.trim();
-        if trimmed == "*" {
-            return true;
-        }
-        let unweak = trimmed.strip_prefix("W/").unwrap_or(trimmed);
-        if let Some(inner) = unweak.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
-            && inner == raw_etag
-        {
-            return true;
-        }
-    }
-    false
 }

@@ -66,6 +66,8 @@ pub(crate) fn catalog_lyrics_and_folders(
             .and_then(|v| v.as_str())
             .is_some_and(|v| !v.is_empty())
     );
+    assert_eq!(track.pointer("/container").unwrap(), "flac");
+    assert_eq!(track.pointer("/codec").unwrap(), "flac");
 
     // Enhanced LRC leading-text WordCue preserved at line start timestamp.
     let (st, lyrics) = stack.json(

@@ -17,7 +17,7 @@ use timbre_kernel::catalog::{
     MediaSource, OpenedMedia, ScanStatus, SearchResults, SearchWindows, Track,
 };
 use timbre_kernel::page::{Page, PageRequest};
-use timbre_kernel::{Ctx, Failure, FailureCode, Fallible, Port};
+use timbre_kernel::{Ctx, Failure, FailureCode, Fallible, Port, SyncCursor};
 
 #[derive(Clone)]
 pub(crate) struct FakeEntry {
@@ -110,7 +110,7 @@ impl Catalog for FakeCatalog {
     fn start_scan(&self, _: &Ctx, _: bool) -> Fallible<ScanStatus> {
         unreachable!()
     }
-    fn sync_since(&self, _: &Ctx, _: u64, _: usize) -> Fallible<CatalogSyncPage> {
+    fn sync_since(&self, _: &Ctx, _: SyncCursor, _: usize) -> Fallible<CatalogSyncPage> {
         unreachable!()
     }
     fn media_source(&self, _: &Ctx, track: &str) -> Fallible<MediaSource> {

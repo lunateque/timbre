@@ -23,10 +23,12 @@ stored entries are returned unfiltered with zero duration. Every create, update 
 records visibility-scoped tombstones in `playlists_tombstones` (bounding private
 `'owner'` tombstones per owner in `playlists_owner_sync` independently from
 shared `'others'`/`'all'` tombstones in `playlists_sync` so one user cannot
-evict another's history), and serves keyset-paginated `Playlists::sync_since`
-(`limit` in `1..=500`; `0` returns `400 playlists.invalid_input`; non-zero
-cursors behind `pruned_through_seq` or ahead of `latest_seq` return
-`reset_required`). User purges write `'others'` tombstones for previously public
+evict another's history), and serves keyset-paginated `Playlists::sync_since` (accepting `SyncCursor`
+for tombstone-free multi-page `Bootstrap { after_seq, snapshot_seq }` anchored
+at `snapshot_seq` before transitioning to `Delta(snapshot_seq)`, and `limit` in
+`1..=500`; `0` or `after_seq > snapshot_seq` returns `400
+playlists.invalid_input`; `Delta` cursors or bootstrap anchors behind
+`pruned_through_seq` or ahead of `latest_seq` return `reset_required`). User purges write `'others'` tombstones for previously public
 playlists and clear `playlists_owner_sync` so recreated accounts never inherit
 old tombstones. `UpdatePlaylist::expected_updated_at` enforces optimistic
 concurrency at millisecond precision and rejects stale updates with `409

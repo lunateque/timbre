@@ -129,8 +129,53 @@ max_direct_per_user = 4
     assert_eq!(err.code(), timbre_stream::failures::OVERLOADED);
     assert_eq!(err.status(), 503);
 
-    // Zero-offset HEAD still uses direct_pool and succeeds while transcode_pool is full.
-    let zero_head = block_on(media.transcode(
+    // Zero-offset exact-length HEAD probes for Opus and MP3 scan source frames,
+    // so they must also acquire transcode_pool and fail with 503 while full.
+    for codec in [TargetCodec::Opus, TargetCodec::Mp3] {
+        let exact_head_req = TranscodeRequest {
+            track_id: "track1".to_owned(),
+            codec,
+            bitrate_kbps: Some(128),
+            max_sample_rate: None,
+            max_channels: None,
+            time_offset: Duration::ZERO,
+            estimate_content_length: true,
+            head_only: true,
+            client: None,
+        };
+        let err = block_on(media.transcode(&ctx, exact_head_req))
+            .err()
+            .unwrap();
+        assert_eq!(err.code(), timbre_stream::failures::OVERLOADED);
+        assert_eq!(err.status(), 503);
+    }
+
+    // Zero-offset HEAD without exact-length scanning (and AAC, which never scans
+    // for exact length) still uses direct_pool and succeeds while transcode_pool is full.
+    for (codec, estimate) in [(TargetCodec::Opus, false), (TargetCodec::Aac, true)] {
+        let zero_head = block_on(media.transcode(
+            &ctx,
+            TranscodeRequest {
+                track_id: "track1".to_owned(),
+                codec,
+                bitrate_kbps: Some(128),
+                max_sample_rate: None,
+                max_channels: None,
+                time_offset: Duration::ZERO,
+                estimate_content_length: estimate,
+                head_only: true,
+                client: None,
+            },
+        ))
+        .unwrap();
+        assert_eq!(zero_head.actual_start, Duration::ZERO);
+    }
+
+    // Releasing the active transcode frees transcode_pool for seeking and exact-length HEADs.
+    drop(active);
+    let sought = block_on(media.transcode(&ctx, seek_head_req)).unwrap();
+    assert_eq!(sought.actual_start, Duration::from_millis(500));
+    let exact_opus = block_on(media.transcode(
         &ctx,
         TranscodeRequest {
             track_id: "track1".to_owned(),
@@ -145,10 +190,6 @@ max_direct_per_user = 4
         },
     ))
     .unwrap();
-    assert_eq!(zero_head.actual_start, Duration::ZERO);
-
-    // Releasing the active transcode frees transcode_pool for seeking HEAD.
-    drop(active);
-    let sought = block_on(media.transcode(&ctx, seek_head_req)).unwrap();
-    assert_eq!(sought.actual_start, Duration::from_millis(500));
+    assert_eq!(exact_opus.actual_start, Duration::ZERO);
+    assert!(exact_opus.content_length.is_some());
 }

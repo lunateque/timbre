@@ -21,8 +21,8 @@ pub struct CatalogSyncWire {
     /// Highest committed catalog sequence number in this snapshot.
     pub latest_seq: u64,
     /// Cursor to pass as `catalog_since` on the next call.
-    pub next_since: u64,
-    /// Whether additional changes remain after `next_since`.
+    pub next_cursor: String,
+    /// Whether additional changes remain after `next_cursor`.
     pub has_more: bool,
     /// `true` when the client must clear local catalog state and re-sync from `0`.
     pub reset_required: bool,
@@ -51,8 +51,8 @@ pub struct PlaylistSyncWire {
     /// Highest committed playlist sequence number in this snapshot.
     pub latest_seq: u64,
     /// Cursor to pass as `playlists_since` on the next call.
-    pub next_since: u64,
-    /// Whether additional visible changes remain after `next_since`.
+    pub next_cursor: String,
+    /// Whether additional visible changes remain after `next_cursor`.
     pub has_more: bool,
     /// `true` when the client must clear local playlist state and re-sync from `0`.
     pub reset_required: bool,
@@ -117,8 +117,8 @@ pub struct ActivitySyncWire {
     /// Highest committed per-user activity sequence number in this snapshot.
     pub latest_seq: u64,
     /// Cursor to pass as `activity_since` on the next call.
-    pub next_since: u64,
-    /// Whether additional changes remain after `next_since`.
+    pub next_cursor: String,
+    /// Whether additional changes remain after `next_cursor`.
     pub has_more: bool,
     /// `true` when the client must clear local activity state and re-sync from `0`.
     pub reset_required: bool,

@@ -112,6 +112,40 @@ pub(crate) fn scrobble(
     Ok(())
 }
 
+pub(crate) fn filter_play_queue(ctx: &Ctx, queue: PlayQueue) -> Fallible<Option<PlayQueue>> {
+    let track_refs: Vec<&str> = queue.tracks.iter().map(String::as_str).collect();
+    let Some(live) = live_ids(ctx, ItemKind::Track, &track_refs)? else {
+        return Ok(Some(queue));
+    };
+    let mut kept = Vec::with_capacity(queue.tracks.len());
+    let mut new_index = None;
+    for (old_index, track) in queue.tracks.into_iter().enumerate() {
+        if !live.contains(&track) {
+            continue;
+        }
+        if queue.current_index == Some(old_index) {
+            new_index = Some(kept.len());
+        }
+        kept.push(track);
+    }
+    if kept.is_empty() {
+        return Ok(None);
+    }
+    // Reset position when the track that held `current_index` vanished.
+    let position_ms = if queue.current_index.is_some() && new_index.is_none() {
+        0
+    } else {
+        queue.position_ms
+    };
+    Ok(Some(PlayQueue {
+        tracks: kept,
+        current_index: new_index,
+        position_ms,
+        changed_by: queue.changed_by,
+        changed_at: queue.changed_at,
+    }))
+}
+
 pub(crate) fn play_queue(ctx: &Ctx, user: &UserName) -> Fallible<Option<PlayQueue>> {
     check_actor(ctx, user)?;
     let Some(raw) = shared_db(ctx)?
@@ -120,40 +154,16 @@ pub(crate) fn play_queue(ctx: &Ctx, user: &UserName) -> Fallible<Option<PlayQueu
     else {
         return Ok(None);
     };
-    let track_refs: Vec<&str> = raw.tracks.iter().map(String::as_str).collect();
-    let (tracks, current_index, position_ms) =
-        if let Some(live) = live_ids(ctx, ItemKind::Track, &track_refs)? {
-            let mut kept = Vec::with_capacity(raw.tracks.len());
-            let mut new_index = None;
-            for (old_index, track) in raw.tracks.into_iter().enumerate() {
-                if !live.contains(&track) {
-                    continue;
-                }
-                if raw.current_index == Some(old_index) {
-                    new_index = Some(kept.len());
-                }
-                kept.push(track);
-            }
-            if kept.is_empty() {
-                return Ok(None);
-            }
-            // Reset position when the track that held `current_index` vanished.
-            let pos = if raw.current_index.is_some() && new_index.is_none() {
-                0
-            } else {
-                raw.position_ms
-            };
-            (kept, new_index, pos)
-        } else {
-            (raw.tracks, raw.current_index, raw.position_ms)
-        };
-    Ok(Some(PlayQueue {
-        tracks,
-        current_index,
-        position_ms,
-        changed_by: raw.changed_by,
-        changed_at: from_unix_millis(raw.changed_at),
-    }))
+    filter_play_queue(
+        ctx,
+        PlayQueue {
+            tracks: raw.tracks,
+            current_index: raw.current_index,
+            position_ms: raw.position_ms,
+            changed_by: raw.changed_by,
+            changed_at: from_unix_millis(raw.changed_at),
+        },
+    )
 }
 
 pub(crate) fn save_play_queue(
