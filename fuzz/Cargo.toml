@@ -39,6 +39,7 @@ timbre-edge-http = { path = "../crates/edge/http", features = ["fuzzing"] }
 timbre-edge-image = { path = "../crates/edge/image", features = ["fuzzing"] }
 timbre-edge-subsonic = { path = "../crates/edge/subsonic", features = ["fuzzing"] }
 timbre-edge-tags = { path = "../crates/edge/tags", features = ["fuzzing"] }
+timbre-edge-tls = { path = "../crates/edge/tls", default-features = false, features = ["graviola", "fuzzing"] }
 timbre-kernel = { path = "../crates/kernel" }
 timbre-library = { path = "../crates/modules/library", features = ["fuzzing"] }
 timbre-subsonic_legacy = { path = "../crates/modules/subsonic_legacy", features = ["fuzzing"] }
@@ -167,6 +168,14 @@ bench = false
 [[bin]]
 name = "subsonic_xml"
 path = "fuzz_targets/subsonic_xml.rs"
+required-features = ["fuzz-targets"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "x509_validity"
+path = "fuzz_targets/x509_validity.rs"
 required-features = ["fuzz-targets"]
 test = false
 doc = false

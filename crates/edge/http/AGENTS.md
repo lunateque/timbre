@@ -2,8 +2,14 @@
 
 ## Purpose
 
-The HTTP server: `serve` binds every configured address, speaks HTTP/1.1
-and HTTP/2 cleartext through hyper, turns each request into the kernel's
+The HTTP server: `serve` (cleartext) and `serve_with_acceptor` (with an
+optional `TransportAcceptor` such as TLS) bind every configured address, speak
+HTTP/1.1 and HTTP/2 through hyper, enforce strict ALPN protocol matching over
+accepted transports (`h2` -> HTTP/2 only with a `header_read_timeout`-bounded
+preface read; `http/1.1` / none -> HTTP/1.1 only), exclusively own the
+`Strict-Transport-Security` header (stripping any module-supplied value and
+emitting the transport's policy only when enabled), turn each request into the
+kernel's
 `Request` (percent-decoded, RFC 3986 dot-normalized path, merged form
 fields, the client address resolved through `trusted_proxies`, a request
 id for log correlation only), routes it, runs the route's `Guard` through

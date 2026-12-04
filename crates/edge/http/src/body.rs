@@ -24,6 +24,7 @@ const FRAMING_HEADERS: &[&str] = &[
     "proxy-connection",
     "te",
     "upgrade",
+    "strict-transport-security",
 ];
 
 /// The hyper body type the server sends: empty, in-memory, or streamed.
@@ -212,6 +213,29 @@ pub(crate) fn to_hyper(response: Response, ctx: &Ctx, method: Method) -> http::R
     }
 }
 
+/// Finalize a reply before writing to the wire: strip any body frames on
+/// `HEAD` and enforce transport ownership of `Strict-Transport-Security`.
+pub(crate) fn finalize_reply(
+    method: &str,
+    reply: http::Response<Reply>,
+    hsts: Option<&'static str>,
+) -> http::Response<Reply> {
+    let mut reply = strip_head_body(method, reply);
+    // HSTS belongs exclusively to the transport layer: a module must neither
+    // disable/override it (`max-age=0`) nor emit it over plain HTTP.
+    reply
+        .headers_mut()
+        .remove(http::header::STRICT_TRANSPORT_SECURITY);
+    if let Some(value) = hsts
+        && let Ok(parsed) = http::HeaderValue::from_str(value)
+    {
+        reply
+            .headers_mut()
+            .insert(http::header::STRICT_TRANSPORT_SECURITY, parsed);
+    }
+    reply
+}
+
 /// Ensure a `HEAD` reply never carries body frames on HTTP/2, preserving a
 /// canonical `content-length` on non-bodyless statuses when absent.
 pub(crate) fn strip_head_body(method: &str, reply: http::Response<Reply>) -> http::Response<Reply> {
@@ -318,4 +342,40 @@ pub(crate) fn body_bytes(reply: &http::Response<Reply>) -> u64 {
     use http_body::Body as _;
     // `SizeHint::upper` is already a `u64`.
     reply.body().size_hint().upper().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transport_owns_hsts_and_strips_module_overrides_and_plain_leaks() {
+        let mut spoofed = plain(200, Some("ok".to_owned()));
+        spoofed.headers_mut().append(
+            http::header::STRICT_TRANSPORT_SECURITY,
+            http::HeaderValue::from_static("max-age=0"),
+        );
+        spoofed.headers_mut().append(
+            http::header::STRICT_TRANSPORT_SECURITY,
+            http::HeaderValue::from_static("max-age=60"),
+        );
+
+        let with_hsts = finalize_reply("GET", spoofed, Some("max-age=31536000"));
+        let vals: Vec<&str> = with_hsts
+            .headers()
+            .get_all(http::header::STRICT_TRANSPORT_SECURITY)
+            .iter()
+            .map(|v| v.to_str().expect("ascii"))
+            .collect();
+        assert_eq!(vals, vec!["max-age=31536000"]);
+
+        let without_hsts = finalize_reply("GET", with_hsts, None);
+        assert!(
+            without_hsts
+                .headers()
+                .get(http::header::STRICT_TRANSPORT_SECURITY)
+                .is_none(),
+            "plain HTTP must never leak Strict-Transport-Security"
+        );
+    }
 }

@@ -15,6 +15,14 @@ pub(crate) const REGISTRATION_FAILED: LogEvent = LogEvent::new("timbre.registrat
 pub(crate) const RUNTIME_FAILED: LogEvent = LogEvent::new("timbre.runtime_failed");
 /// The configuration sections could not be read; startup stops.
 pub(crate) const CONFIG_FAILED: LogEvent = LogEvent::new("timbre.config_failed");
+/// A configuration file was loaded; `source` is `explicit`, `env` or `cwd` and
+/// `path` names the file.
+pub(crate) const CONFIG_LOADED: LogEvent = LogEvent::new("timbre.config_loaded");
+/// A loaded configuration file is world-writable beyond its owner; `path`,
+/// `source` and `mode` report the risk (logged unconditionally).
+pub(crate) const CONFIG_PERMISSIVE: LogEvent = LogEvent::new("timbre.config_permissive");
+/// `timbre init` wrote a starter configuration and prepared the data directory.
+pub(crate) const INIT_COMPLETED: LogEvent = LogEvent::new("timbre.init_completed");
 /// The database could not be opened or migrated; startup stops.
 pub(crate) const DATABASE_FAILED: LogEvent = LogEvent::new("timbre.database_failed");
 /// A data directory that already existed is reachable beyond its owner;

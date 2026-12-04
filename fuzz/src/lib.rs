@@ -26,6 +26,7 @@ pub mod lyrics;
 pub mod proxy;
 pub mod subsonic;
 pub mod tags;
+pub mod tls;
 
 pub use api_key::api_key;
 pub use byteserve::{http_cond, range_parse};
@@ -39,3 +40,4 @@ pub use lyrics::lrc_parse;
 pub use proxy::proxy;
 pub use subsonic::{subsonic_params, subsonic_xml};
 pub use tags::tags_read;
+pub use tls::x509_validity;

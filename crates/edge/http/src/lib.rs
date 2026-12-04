@@ -37,6 +37,7 @@ mod params;
 mod proxy;
 mod request;
 mod serve;
+mod transport;
 mod write_guard;
 
 #[cfg(feature = "fuzzing")]
@@ -47,7 +48,10 @@ pub mod failures;
 pub mod log_events;
 
 pub use config::HttpConfig;
-pub use serve::serve;
+pub use serve::{serve, serve_with_acceptor};
+pub use transport::{
+    Accepted, BoxedStream, NegotiatedProtocol, TransportAcceptor, TransportStream,
+};
 
 /// The header names whose values never belong in a log (`authorization`,
 /// `cookie`, `proxy-authorization`, `x-api-key`, `set-cookie`) and the check

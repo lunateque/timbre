@@ -9,8 +9,9 @@ resolution, `UserName::normalize`, the `[http]` config section, audio tags,
 bounded image thumbnails, enhanced LRC lyrics, RFC 9110 byte ranges and
 conditionals (`range_parse`, `http_cond`), the Ogg Opus muxer
 (`ogg_mux_roundtrip`), the polyphase resampler (`resampler_invariance`),
-Subsonic wire/credential parsing (`subsonic_params`) and legacy Subsonic XML
-escaping (`subsonic_xml`). Each target drives
+Subsonic wire/credential parsing (`subsonic_params`), legacy Subsonic XML
+escaping (`subsonic_xml`), and X.509 DER validity / PEM / ACME input checks
+(`x509_validity`). Each target drives
 the shipped parser (no copies: a parser change cannot silently leave the fuzzing
 behind) and keeps the benchmark's invariant style: round trips and
 differential checks that re-derive the answer from the documented contract

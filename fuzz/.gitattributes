@@ -1,0 +1,2 @@
+# Preserve exact byte sequences (including CRLF wire inputs) in fuzz seeds.
+corpus/** -text

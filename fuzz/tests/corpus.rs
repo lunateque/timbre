@@ -137,3 +137,8 @@ fn subsonic_params_seeds_hold_their_invariants() {
 fn subsonic_xml_seeds_hold_their_invariants() {
     replay("subsonic_xml", timbre_fuzz::subsonic_xml);
 }
+
+#[test]
+fn x509_validity_seeds_hold_their_invariants() {
+    replay("x509_validity", timbre_fuzz::x509_validity);
+}

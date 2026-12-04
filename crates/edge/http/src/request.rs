@@ -26,7 +26,7 @@ pub(crate) async fn handle(
     let id = RequestId::new(crate::serve::next_request_id());
     let request_ctx = ctx.with_request(id);
     let mut answered = process(&request_ctx, &limits, peer, incoming).await;
-    answered.reply = body::strip_head_body(&answered.method, answered.reply);
+    answered.reply = body::finalize_reply(&answered.method, answered.reply, limits.hsts);
     let status = u64::from(answered.reply.status().as_u16());
     let bytes = body::body_bytes(&answered.reply);
     let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);

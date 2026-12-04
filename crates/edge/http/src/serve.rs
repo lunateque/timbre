@@ -4,23 +4,23 @@
 
 mod drain;
 
+pub(crate) use drain::next_request_id;
+
 use crate::config::HttpConfig;
 use crate::detect;
 use crate::failures::HttpFailure;
 use crate::log_events::{CONNECTIONS_FULL, LISTENING};
 use crate::proxy::Trusted;
 use crate::request::handle;
+use crate::transport::{NegotiatedProtocol, TransportAcceptor};
 use crate::write_guard::WriteGuard;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder as AutoBuilder;
 use hyper_util::server::graceful::GracefulShutdown;
 use std::collections::HashMap;
-use std::collections::hash_map::RandomState;
-use std::hash::BuildHasher;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use timbre_kernel::{Ctx, Failure, Fallible, log};
@@ -61,20 +61,43 @@ const KEEPALIVE_RETRIES: u32 = 4;
 /// `http.proxy_invalid` for a malformed trusted proxy, `http.bind_failed`
 /// when an address cannot be parsed or bound.
 pub fn serve(ctx: Ctx, config: HttpConfig) -> timbre_kernel::BoxFuture<Fallible> {
-    Box::pin(run(ctx, config))
+    serve_with_acceptor(ctx, config, None)
 }
 
-async fn run(ctx: Ctx, config: HttpConfig) -> Fallible {
+/// Serve every address in `config`, wrapping accepted sockets through
+/// `acceptor` (for example TLS) when provided.
+///
+/// # Errors
+///
+/// `http.proxy_invalid` for a malformed trusted proxy, `http.bind_failed`
+/// when an address cannot be parsed or bound.
+pub fn serve_with_acceptor(
+    ctx: Ctx,
+    config: HttpConfig,
+    acceptor: Option<Arc<dyn TransportAcceptor>>,
+) -> timbre_kernel::BoxFuture<Fallible> {
+    Box::pin(run(ctx, config, acceptor))
+}
+
+async fn run(
+    ctx: Ctx,
+    config: HttpConfig,
+    acceptor: Option<Arc<dyn TransportAcceptor>>,
+) -> Fallible {
     let mut trusted = Vec::new();
     for entry in &config.trusted_proxies {
         trusted.push(Trusted::parse(entry)?);
     }
+    let hsts = acceptor.as_deref().and_then(TransportAcceptor::hsts_header);
     let limits = Arc::new(Limits {
         ctx: ctx.clone(),
         config,
         trusted,
+        hsts,
+        acceptor,
         slots: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
         per_client: Arc::new(Mutex::new(HashMap::new())),
+        full_log: drain::LogThrottle::new(5, 10),
         requests: drain::Requests::new(),
     });
     let mut listeners = Vec::new();
@@ -115,14 +138,16 @@ async fn run(ctx: Ctx, config: HttpConfig) -> Fallible {
                     let client = match limits.admit(peer.ip()) {
                         Admission::Admitted(ticket) => ticket,
                         Admission::Full => {
-                            log!(
-                                limits.ctx,
-                                warn,
-                                CONNECTIONS_FULL,
-                                peer = peer.ip().to_string(),
-                                limit = u64::try_from(limits.config.max_connections_per_client)
-                                    .unwrap_or(u64::MAX)
-                            );
+                            if limits.full_log.allow() {
+                                log!(
+                                    limits.ctx,
+                                    warn,
+                                    CONNECTIONS_FULL,
+                                    peer = peer.ip().to_string(),
+                                    limit = u64::try_from(limits.config.max_connections_per_client)
+                                        .unwrap_or(u64::MAX)
+                                );
+                            }
                             // The socket drops here: the connection is closed
                             // at once, its global slot with it.
                             return;
@@ -177,11 +202,14 @@ pub(crate) struct Limits {
     pub(crate) ctx: Ctx,
     pub(crate) config: HttpConfig,
     pub(crate) trusted: Vec<Trusted>,
+    pub(crate) hsts: Option<&'static str>,
+    acceptor: Option<Arc<dyn TransportAcceptor>>,
     slots: Arc<Semaphore>,
     /// Live connections per peer address, behind the per-client cap. Only
     /// untrusted peers are counted, so one entry per real client, never one
     /// per proxied browser.
     per_client: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    full_log: drain::LogThrottle,
     requests: drain::Requests,
 }
 
@@ -266,17 +294,47 @@ async fn drive(
         // (a dead peer of an in-flight response); a fully idle half-open
         // connection then waits for the next write to find it gone.
     }
-    // hyper's own protocol probe has no timer of its own, so the first bytes
-    // are waited for under the header-read budget here: a client that
-    // connects and says nothing then releases its slot instead of holding it
-    // until the process stops. The bytes stay in the socket (the wait peeks),
-    // so hyper makes the same decision from them without waiting again.
-    if detect::detect(&mut stream, limits.config.header_read_timeout)
-        .await
-        .is_none()
-    {
-        return;
+    if let Some(acceptor) = limits.acceptor.clone() {
+        let Some(accepted) = acceptor
+            .accept(stream, peer, limits.config.header_read_timeout)
+            .await
+        else {
+            return;
+        };
+        if accepted.protocol == Some(NegotiatedProtocol::Http2) {
+            let guarded = crate::transport::PrefaceTimeoutIo::new(
+                accepted.io,
+                limits.config.header_read_timeout,
+            );
+            serve_io(guarded, accepted.protocol, peer, limits, graceful).await;
+        } else {
+            serve_io(accepted.io, accepted.protocol, peer, limits, graceful).await;
+        }
+    } else {
+        // hyper's own protocol probe has no timer of its own, so the first bytes
+        // are waited for under the header-read budget here: a client that
+        // connects and says nothing then releases its slot instead of holding it
+        // until the process stops. The bytes stay in the socket (the wait peeks),
+        // so hyper makes the same decision from them without waiting again.
+        if detect::detect(&mut stream, limits.config.header_read_timeout)
+            .await
+            .is_none()
+        {
+            return;
+        }
+        serve_io(stream, None, peer, limits, graceful).await;
     }
+}
+
+async fn serve_io<S>(
+    stream: S,
+    protocol: Option<NegotiatedProtocol>,
+    peer: SocketAddr,
+    limits: Arc<Limits>,
+    graceful: hyper_util::server::graceful::Watcher,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let io = WriteGuard::new(
         TokioIo::new(stream),
         limits.config.send_stall_timeout,
@@ -296,7 +354,11 @@ async fn drive(
                 .await
         }
     });
-    let mut builder = AutoBuilder::new(TokioExecutor::new());
+    let mut builder = match protocol {
+        Some(NegotiatedProtocol::Http1) => AutoBuilder::new(TokioExecutor::new()).http1_only(),
+        Some(NegotiatedProtocol::Http2) => AutoBuilder::new(TokioExecutor::new()).http2_only(),
+        None => AutoBuilder::new(TokioExecutor::new()),
+    };
     builder
         .http1()
         .max_headers(MAX_HEADER_BYTES / 64)
@@ -315,33 +377,4 @@ async fn drive(
     // A connection error (a client that hung up) is normal; the request log
     // recorded whatever completed.
     let _ = graceful.watch(connection).await;
-}
-
-static REQUEST_COUNTER: AtomicU64 = AtomicU64::new(1);
-/// The per-process part of every request id, taken from std's OS-seeded hash
-/// keys: processes that start in the same nanosecond still differ.
-static REQUEST_SEED: std::sync::LazyLock<u64> =
-    std::sync::LazyLock::new(|| RandomState::new().hash_one("timbre request id"));
-
-/// The next request id. Request ids correlate the log lines of one request;
-/// they are not cryptographic and not meant to be unguessable.
-pub(crate) fn next_request_id() -> u64 {
-    let counter = REQUEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-    // Multiply-shift of seed xor counter: distinct per increment, scattered
-    // across the u64 space.
-    *REQUEST_SEED ^ counter.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::next_request_id;
-
-    #[test]
-    fn consecutive_request_ids_never_repeat() {
-        let mut seen: Vec<u64> = (0..1000).map(|_| next_request_id()).collect();
-        seen.sort_unstable();
-        let before = seen.len();
-        seen.dedup();
-        assert_eq!(seen.len(), before, "no two requests share one id");
-    }
 }

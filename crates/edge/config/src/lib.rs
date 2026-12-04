@@ -8,6 +8,7 @@
 #![warn(missing_docs)]
 
 pub mod failures;
+mod io;
 mod redact;
 
 #[cfg(feature = "fuzzing")]
@@ -36,6 +37,9 @@ pub const DEFAULT_FILE: &str = "timbre.toml";
 pub struct Config {
     path: Option<PathBuf>,
     document: toml::Table,
+    use_env: bool,
+    world_writable: bool,
+    mode_octal: Option<String>,
 }
 
 /// The binary's `[server]` section.
@@ -72,29 +76,72 @@ impl Config {
     /// `config.invalid` when the chosen file exists but cannot be read or
     /// parsed; the failure names the file and, for a parse error, the line.
     pub fn load(explicit: Option<&Path>) -> Fallible<Config> {
-        let path = explicit
-            .map(Path::to_path_buf)
-            .or_else(|| std::env::var_os(CONFIG_ENV).map(PathBuf::from))
-            .unwrap_or_else(|| PathBuf::from(DEFAULT_FILE));
-        if !path.exists() {
-            // A file named by an argument that was deleted between the check
-            // and the read falls through to the `Err` arm below.
-            return Ok(Config {
-                path: None,
-                document: toml::Table::new(),
-            });
+        let (path, implicit_cwd) = if let Some(p) = explicit {
+            (p.to_path_buf(), false)
+        } else if let Some(env) = std::env::var_os(CONFIG_ENV) {
+            (PathBuf::from(env), false)
+        } else {
+            (PathBuf::from(DEFAULT_FILE), true)
+        };
+        if let Err(err) = std::fs::symlink_metadata(&path)
+            && err.kind() == std::io::ErrorKind::NotFound
+        {
+            return Ok(Self::empty());
         }
-        let text = std::fs::read_to_string(&path).map_err(|error| {
-            Box::new(ConfigFailure::Invalid {
-                file: path.display().to_string(),
-                line: None,
-                reason: hide_value(&error.to_string()),
-            }) as Box<dyn timbre_kernel::Failure>
-        })?;
-        let document = parse_document(&path.display().to_string(), &text)?;
+        let read = io::read_config_file(&path, implicit_cwd)?;
+        let document = parse_document(&path.display().to_string(), &read.text)?;
         Ok(Config {
             path: Some(path),
             document,
+            use_env: true,
+            world_writable: read.world_writable,
+            mode_octal: read.mode_octal,
+        })
+    }
+
+    /// Return an empty configuration backed solely by defaults and environment
+    /// overrides (never reading `./timbre.toml`).
+    #[must_use]
+    pub fn empty() -> Config {
+        Config {
+            path: None,
+            document: toml::Table::new(),
+            use_env: true,
+            world_writable: false,
+            mode_octal: None,
+        }
+    }
+
+    /// Load a configuration strictly from `path` without applying `TIMBRE_*`
+    /// environment variable overrides.
+    ///
+    /// # Errors
+    /// `config.invalid` if `path` cannot be read or parsed as TOML.
+    pub fn load_file_only(path: &Path) -> Fallible<Config> {
+        let read = io::read_config_file(path, false)?;
+        let document = parse_document(&path.display().to_string(), &read.text)?;
+        Ok(Config {
+            path: Some(path.to_path_buf()),
+            document,
+            use_env: false,
+            world_writable: read.world_writable,
+            mode_octal: read.mode_octal,
+        })
+    }
+
+    /// Parse a configuration directly from TOML text without applying
+    /// `TIMBRE_*` environment overrides.
+    ///
+    /// # Errors
+    /// `config.invalid` when `text` is not valid TOML.
+    pub fn parse_str_without_env(name: &str, text: &str) -> Fallible<Config> {
+        let document = parse_document(name, text)?;
+        Ok(Config {
+            path: None,
+            document,
+            use_env: false,
+            world_writable: false,
+            mode_octal: None,
         })
     }
 
@@ -104,16 +151,32 @@ impl Config {
         self.path.as_deref()
     }
 
-    /// The `name` section as `T`. Precedence is environment, then file, then
-    /// the section's defaults; `T` should derive `Default` and carry
-    /// `#[serde(default)]`, so keys absent from both sources fall back.
+    /// Whether the loaded configuration file was world-writable on Unix.
+    #[must_use]
+    pub const fn is_world_writable(&self) -> bool {
+        self.world_writable
+    }
+
+    /// Unix octal mode string captured on the opened file handle, if known.
+    #[must_use]
+    pub fn mode_octal(&self) -> Option<&str> {
+        self.mode_octal.as_deref()
+    }
+
+    /// The `name` section as `T`. Precedence is environment (when enabled),
+    /// then file, then the section's defaults; `T` should derive `Default` and
+    /// carry `#[serde(default)]`, so keys absent from both sources fall back.
     ///
     /// # Errors
     ///
     /// `config.invalid` when the section is not a table, an override variable
     /// has an empty key, or the merged table does not deserialize into `T`.
     pub fn section<T: DeserializeOwned + Default>(&self, name: &str) -> Fallible<T> {
-        self.section_with(name, std::env::vars_os().filter_map(unicode_vars))
+        if self.use_env {
+            self.section_with(name, std::env::vars_os().filter_map(unicode_vars))
+        } else {
+            self.section_with(name, std::iter::empty())
+        }
     }
 
     /// `section` with the environment handed in, so the merge is testable

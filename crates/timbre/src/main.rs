@@ -11,6 +11,7 @@
 mod commands;
 mod db;
 mod failures;
+mod init;
 mod log_events;
 mod modules;
 
@@ -22,11 +23,11 @@ use std::sync::Arc;
 use timbre_edge_config::{Config, LogSection, ServerSection};
 use timbre_edge_sqlite::SharedDatabase;
 use timbre_kernel::{
-    Ctx, Failure, FailureCode, Fallible, LogEvent, LogFilter, Logger, Registry, Resources,
-    ThreadRuntime, log,
+    Ctx, Failure, FailureCode, Fallible, LogEvent, LogFilter, LogValue, Logger, Registry,
+    Resources, ThreadRuntime, log,
 };
 
-fn main() -> ExitCode {
+fn parse_cli_args() -> Result<(Option<PathBuf>, Vec<String>), &'static str> {
     let mut config_path: Option<PathBuf> = None;
     let mut args = Vec::new();
     let mut next_is_config = false;
@@ -36,10 +37,9 @@ fn main() -> ExitCode {
             next_is_config = false;
             continue;
         }
-        // Only the command words must be Unicode; the config path stays an
-        // `OsString` so non-Unicode file names still work.
+        // Only command words must be Unicode; `--config` stays an `OsString`.
         let Some(text) = argument.to_str() else {
-            return fatal_usage("an argument is not valid unicode");
+            return Err("an argument is not valid unicode");
         };
         if text == "--config" {
             next_is_config = true;
@@ -48,12 +48,40 @@ fn main() -> ExitCode {
         }
     }
     if next_is_config {
-        return fatal_usage("`--config` needs a path");
+        return Err("`--config` needs a path");
     }
-    let config = match Config::load(config_path.as_deref()) {
-        Ok(config) => config,
-        Err(failure) => return fatal(&CONFIG_FAILED, &*failure),
+    Ok((config_path, args))
+}
+
+fn main() -> ExitCode {
+    let (config_path, args) = match parse_cli_args() {
+        Ok(parsed) => parsed,
+        Err(reason) => return fatal_usage(reason),
     };
+    let init_cmd = args.first().is_some_and(|first| first == "init");
+    let config_source = if config_path.is_some() {
+        "explicit"
+    } else if std::env::var_os(timbre_edge_config::CONFIG_ENV).is_some() {
+        "env"
+    } else {
+        "cwd"
+    };
+    let config = if init_cmd && config_source == "cwd" {
+        // Never let a broken or untrusted CWD `./timbre.toml` block `timbre init`.
+        Config::empty()
+    } else {
+        match Config::load(config_path.as_deref()) {
+            Ok(config) => config,
+            Err(failure) => return fatal(&CONFIG_FAILED, &*failure),
+        }
+    };
+    let loaded_config_audit = config.path().map(|p| {
+        (
+            p.to_path_buf(),
+            config.is_world_writable(),
+            config.mode_octal().map(str::to_owned),
+        )
+    });
     let filter = match filter_from(&config) {
         Ok(filter) => filter,
         Err((raw, code)) => {
@@ -89,7 +117,12 @@ fn main() -> ExitCode {
     let serving = args.first().is_some_and(|first| first == "serve");
     let outcome: Fallible<ExitCode> = if serving {
         match timbre_edge_runtime::TokioRuntime::block_on(serve_with(
-            registry, logger, &args, resources,
+            registry,
+            logger,
+            &args,
+            resources,
+            loaded_config_audit.as_ref(),
+            config_source,
         )) {
             Ok(outcome) => outcome,
             // The executor itself could not start: no future ran, so the
@@ -103,6 +136,7 @@ fn main() -> ExitCode {
             return fatal(&CONFIG_FAILED, &*failure);
         }
         let ctx = Ctx::root(&kernel).for_cli();
+        audit_loaded_config(&ctx, loaded_config_audit.as_ref(), config_source);
         // Command handlers are futures driven on this thread: that is what
         // the kernel's `block_on` is for, and why the command path finishes
         // the kernel with a `ThreadRuntime`.
@@ -131,6 +165,8 @@ async fn serve_with(
     logger: Logger,
     args: &[String],
     resources: Resources,
+    loaded_config: Option<&(PathBuf, bool, Option<String>)>,
+    config_source: &str,
 ) -> Fallible<ExitCode> {
     let runtime = timbre_edge_runtime::TokioRuntime::current();
     let kernel = registry.finish_with_resources(
@@ -142,6 +178,7 @@ async fn serve_with(
         return Ok(fatal(&CONFIG_FAILED, &*failure));
     }
     let ctx = Ctx::root(&kernel);
+    audit_loaded_config(&ctx, loaded_config, config_source);
     let dispatched = commands::dispatch(&ctx, &kernel, args).await;
     runtime.trigger_shutdown();
     // Jobs get the spec's shutdown grace: up to ten seconds to finish their
@@ -174,7 +211,7 @@ async fn serve_with(
 /// created is made private; one that was already there belongs to the
 /// operator, so a mode that lets other users in is reported and left alone
 /// rather than changed under them.
-fn prepare_data_dir(ctx: &Ctx, path: &Path) -> Fallible {
+pub(crate) fn prepare_data_dir(ctx: &Ctx, path: &Path) -> Fallible {
     let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -218,14 +255,43 @@ fn prepare_data_dir(ctx: &Ctx, path: &Path) -> Fallible {
     Ok(())
 }
 
-fn runtime_resources(config: Config) -> Fallible<Resources> {
+pub(crate) fn runtime_resources(config: Config) -> Fallible<Resources> {
     let section: ServerSection = config.section("server")?;
     let path = Path::new(&section.data_dir).join("timbre.db");
     let http = timbre_edge_http::HttpConfig::from_config(&config)?;
+    let tls = timbre_edge_tls::TlsConfig::from_config(&config, &section.data_dir)?;
     Resources::new()
         .with(Arc::new(config))?
         .with(Arc::new(http))?
+        .with(Arc::new(tls))?
         .with(Arc::new(SharedDatabase::new(path, prepare_data_dir)))
+}
+
+/// Record which configuration file was loaded and emit an unfiltered security
+/// warning if the opened file handle was world-writable on Unix.
+fn audit_loaded_config(ctx: &Ctx, loaded: Option<&(PathBuf, bool, Option<String>)>, source: &str) {
+    let Some((path, world_writable, mode)) = loaded else {
+        return;
+    };
+    let path_str = path.display().to_string();
+    log!(
+        ctx,
+        info,
+        log_events::CONFIG_LOADED,
+        source = source,
+        path = path_str.as_str(),
+    );
+    if *world_writable {
+        let mode_str = mode.as_deref().unwrap_or("unknown");
+        ctx.log_security(
+            &log_events::CONFIG_PERMISSIVE,
+            &[
+                ("source", &source as &dyn LogValue),
+                ("path", &path_str as &dyn LogValue),
+                ("mode", &mode_str as &dyn LogValue),
+            ],
+        );
+    }
 }
 
 /// The filter named by `TIMBRE_LOG`, else `[log].filter`, else the default;

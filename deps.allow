@@ -34,3 +34,11 @@ symphonia decodes audio containers and codecs in edge/codec without C or FFmpeg
 opus-pure decodes Ogg Opus inputs and encodes Opus streams in edge/codec
 rusty_mp3 encodes streaming CBR MP3 output and parses Layer III frame headers in edge/codec
 rusty_aac encodes streaming AAC-LC ADTS output and parses ADTS frame headers in edge/codec
+rustls terminates TLS 1.3 (and optional TLS 1.2) in edge/tls with pluggable post-quantum crypto providers
+rustls-pki-types parses PEM/DER certificate chains and private keys in edge/tls without extra PEM crates
+tokio-rustls integrates rustls handshakes and LazyConfigAcceptor with Tokio TCP streams in edge/tls
+rustls-graviola primary post-quantum TLS crypto provider on AVX2/ARMv8-CE CPUs in edge/tls (ADR 0002)
+instant-acme RFC 8555 ACME client for automatic TLS certificate issuance and renewal in edge/tls
+rcgen generates self-signed certificates and TLS-ALPN-01 acmeIdentifier challenge certificates in edge/tls
+hyper-rustls HTTPS connector driving outbound ACME directory calls over Timbre's selected CryptoProvider in edge/tls
+webpki-roots Mozilla root CA trust anchors for outbound ACME HTTPS verification in edge/tls

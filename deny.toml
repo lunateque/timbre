@@ -37,6 +37,11 @@ exceptions = [
     { crate = "symphonia-format-ogg", allow = ["MPL-2.0"] },
     { crate = "symphonia-format-riff", allow = ["MPL-2.0"] },
     { crate = "symphonia-metadata", allow = ["MPL-2.0"] },
+    { crate = "aws-lc-rs", allow = ["ISC"] },
+    { crate = "aws-lc-sys", allow = ["ISC", "BSD-3-Clause"] },
+    { crate = "rustls-webpki", allow = ["ISC"] },
+    { crate = "untrusted", allow = ["ISC"] },
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
 ]
 
 [licenses.private]
@@ -48,8 +53,14 @@ wildcards = "deny"
 # Workspace members are private path dependencies without version reqs;
 # wildcards stay denied for registry crates.
 allow-wildcard-paths = true
-# png requires miniz 0.8 while Lofty's required flate2 uses miniz 0.9.
-skip = [{ crate = "miniz_oxide@0.8.9" }]
+# png requires miniz 0.8 while Lofty's required flate2 uses miniz 0.9;
+# aws-lc-rs uses untrusted 0.7 while rustls-webpki uses untrusted 0.9;
+# instant-acme uses base64 0.22 while rcgen's pem 4 uses base64 0.23.
+skip = [
+    { crate = "miniz_oxide@0.8.9" },
+    { crate = "untrusted@0.7.1" },
+    { crate = "base64@0.22.1" },
+]
 
 [sources]
 unknown-registry = "deny"

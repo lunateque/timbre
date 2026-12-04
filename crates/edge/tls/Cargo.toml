@@ -1,0 +1,54 @@
+[package]
+name = "timbre-edge-tls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["graviola", "aws-lc-rs", "acme"]
+graviola = ["dep:rustls-graviola"]
+aws-lc-rs = ["rustls/aws-lc-rs"]
+acme = [
+    "aws-lc-rs",
+    "dep:bytes",
+    "dep:http",
+    "dep:http-body-util",
+    "dep:hyper-rustls",
+    "dep:hyper-util",
+    "dep:instant-acme",
+    "dep:rcgen",
+    "dep:serde_json",
+    "dep:webpki-roots",
+]
+fuzzing = []
+
+[dependencies]
+bytes = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+hyper-rustls = { workspace = true, optional = true }
+hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"], optional = true }
+instant-acme = { workspace = true, optional = true }
+rcgen = { workspace = true, optional = true }
+rustls.workspace = true
+rustls-graviola = { workspace = true, optional = true }
+rustls-pki-types.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, optional = true }
+timbre-edge-config.workspace = true
+timbre-edge-crypto.workspace = true
+timbre-edge-http.workspace = true
+timbre-kernel.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "sync", "time"] }
+tokio-rustls.workspace = true
+webpki-roots = { workspace = true, optional = true }
+
+[dev-dependencies]
+hyper = { workspace = true, features = ["client", "http1", "http2"] }
+timbre-edge-runtime.workspace = true
+timbre-kernel = { workspace = true, features = ["testing"] }

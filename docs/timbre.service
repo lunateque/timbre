@@ -1,0 +1,64 @@
+# Hardened systemd unit for Timbre.
+#
+# Install:
+#   sudo useradd --system --home-dir /var/lib/timbre --shell /usr/sbin/nologin timbre
+#   sudo install -d -o timbre -g timbre -m 0700 /var/lib/timbre
+#   sudo install -d -o root -g timbre -m 0750 /etc/timbre
+#   sudo timbre init --output /etc/timbre/timbre.toml --data-dir /var/lib/timbre ...
+#   sudo chown root:timbre /etc/timbre/timbre.toml && sudo chmod 0640 /etc/timbre/timbre.toml
+#   sudo chown -R timbre:timbre /var/lib/timbre
+#   sudo cp docs/timbre.service /etc/systemd/system/timbre.service
+#   sudo systemctl daemon-reload && sudo systemctl enable --now timbre
+
+[Unit]
+Description=Timbre Music Server
+Documentation=https://timbre.page/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=timbre
+Group=timbre
+WorkingDirectory=/var/lib/timbre
+# Always pass --config explicitly so the process never picks up a relative ./timbre.toml.
+ExecStart=/usr/local/bin/timbre --config /etc/timbre/timbre.toml serve
+Restart=on-failure
+RestartSec=5s
+# Covers 10s HTTP drain + 10s background job grace with headroom.
+TimeoutStopSec=25s
+UMask=0077
+
+# Allow binding ports 443 (HTTPS / tls-alpn-01) and 80 (optional http-01) without root.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+# Filesystem, process and syscall hardening.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+ReadWritePaths=/var/lib/timbre
+# Mount your music library read-only (use BindReadOnlyPaths if it lives under /home):
+# ReadOnlyPaths=/srv/music
+
+[Install]
+WantedBy=multi-user.target

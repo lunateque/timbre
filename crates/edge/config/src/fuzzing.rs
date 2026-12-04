@@ -22,10 +22,6 @@ pub fn section<T: DeserializeOwned + Default>(
     name: &str,
     overrides: Vec<(String, String)>,
 ) -> Fallible<T> {
-    let parsed = crate::parse_document("<fuzz document>", document)?;
-    let config = Config {
-        path: None,
-        document: parsed,
-    };
+    let config = Config::parse_str_without_env("<fuzz document>", document)?;
     config.section_with(name, overrides)
 }

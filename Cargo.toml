@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kernel", "crates/timbre", "crates/modules/activity", "crates/modules/audit", "crates/modules/auth", "crates/modules/auth_guard", "crates/modules/folders", "crates/modules/hello", "crates/modules/library", "crates/modules/playlists", "crates/modules/stream", "crates/modules/subsonic", "crates/modules/subsonic_legacy", "crates/edge/byteserve", "crates/edge/codec", "crates/edge/runtime", "crates/edge/http", "crates/edge/sqlite", "crates/edge/config", "crates/edge/crypto", "crates/edge/subsonic", "crates/edge/tags", "crates/edge/image", "crates/edge/fswatch", "crates/edge/text", "xtask"]
+members = ["crates/kernel", "crates/timbre", "crates/modules/activity", "crates/modules/audit", "crates/modules/auth", "crates/modules/auth_guard", "crates/modules/folders", "crates/modules/hello", "crates/modules/library", "crates/modules/playlists", "crates/modules/stream", "crates/modules/subsonic", "crates/modules/subsonic_legacy", "crates/edge/byteserve", "crates/edge/codec", "crates/edge/runtime", "crates/edge/http", "crates/edge/sqlite", "crates/edge/config", "crates/edge/crypto", "crates/edge/subsonic", "crates/edge/tags", "crates/edge/image", "crates/edge/fswatch", "crates/edge/text", "crates/edge/tls", "xtask"]
 # `fuzz/` is its own workspace (own `[workspace]` and lockfile): nightly and
 # clang live there and the stable gate must not resolve or build it.
 exclude = ["fuzz"]
@@ -22,18 +22,24 @@ http = "1.5.0"
 http-body = "1.1.0"
 http-body-util = "0.1.5"
 hyper = "1.12.0"
+hyper-rustls = { version = "=0.27.10", default-features = false, features = ["http1", "tls12"] }
 hyper-util = "0.1.21"
 icu_casemap = "=2.4.0"
 icu_normalizer = "=2.4.0"
 icu_properties = "=2.4.0"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+instant-acme = { version = "=0.8.5", default-features = false, features = ["aws-lc-rs", "rcgen"] }
 lofty = "=0.25.5"
 md-5 = "=0.11.0"
 notify = "=9.0.0"
 opus-pure = "=0.2.5"
 percent-encoding = "2.3.2"
 ra-ap-rustc_lexer = "=0.185.0"
+rcgen = { version = "=0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 rusqlite = "0.43.0"
+rustls = { version = "=0.23.47", default-features = false, features = ["std", "tls12"] }
+rustls-graviola = "=0.4.0"
+rustls-pki-types = { version = "=1.16.0", default-features = false, features = ["std"] }
 rusty_aac = { version = "=2.3.0", default-features = false }
 rusty_mp3 = "=1.2.2"
 serde = "1.0.229"
@@ -54,6 +60,7 @@ timbre-edge-sqlite = { path = "crates/edge/sqlite" }
 timbre-edge-subsonic = { path = "crates/edge/subsonic" }
 timbre-edge-tags = { path = "crates/edge/tags" }
 timbre-edge-text = { path = "crates/edge/text" }
+timbre-edge-tls = { path = "crates/edge/tls" }
 timbre-kernel = { path = "crates/kernel" }
 timbre-activity = { path = "crates/modules/activity" }
 timbre-audit = { path = "crates/modules/audit" }
@@ -67,7 +74,9 @@ timbre-stream = { path = "crates/modules/stream" }
 timbre-subsonic = { path = "crates/modules/subsonic" }
 timbre-subsonic_legacy = { path = "crates/modules/subsonic_legacy" }
 tokio = "1.54.1"
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["tls12"] }
 toml = "1.2.1"
+webpki-roots = "=1.0.12"
 xxhash-rust = { version = "=0.8.21", features = ["xxh3"] }
 zeroize = { version = "=1.8.2", default-features = false, features = ["alloc"] }
 

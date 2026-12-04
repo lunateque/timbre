@@ -6,7 +6,9 @@
 
 use crate::db;
 use crate::failures::TimbreFailure;
+use crate::init;
 use crate::log_events::{DATABASE_FAILED, STARTED};
+use std::sync::Arc;
 use timbre_edge_sqlite::{Database, SharedDatabase};
 use timbre_kernel::signals::Started;
 use timbre_kernel::{BoxFuture, Ctx, Failure, Fallible, Kernel, Registry, log};
@@ -21,6 +23,11 @@ use timbre_kernel::{BoxFuture, Ctx, Failure, Fallible, Kernel, Registry, log};
 /// `kernel.command_invalid` for a malformed name.
 pub(crate) fn register(registry: &mut Registry) -> Fallible {
     registry.command("serve", "run the server until the stop signal", serve)?;
+    registry.command(
+        "init",
+        "write a starter config, data directory and optional admin user",
+        init::run,
+    )?;
     registry.command("help", "show this list", help)?;
     registry.command(
         "db",
@@ -125,12 +132,25 @@ fn serve(ctx: Ctx, _rest: Vec<String>) -> BoxFuture<Fallible> {
         let http = ctx
             .resource::<timbre_edge_http::HttpConfig>()
             .ok_or_else(|| Box::new(TimbreFailure::Runtime) as Box<dyn Failure>)?;
+        let tls = ctx
+            .resource::<timbre_edge_tls::TlsConfig>()
+            .ok_or_else(|| Box::new(TimbreFailure::Runtime) as Box<dyn Failure>)?;
         with_database(&ctx, |_| Ok(()))?;
+        let prepared_tls = if tls.enabled {
+            Some(timbre_edge_tls::prepare(&ctx, &tls).await?)
+        } else {
+            None
+        };
         let listen = http.listen.join(",");
         log!(ctx, info, STARTED, listen = listen.as_str());
         ctx.publish(&Started);
         ctx.kernel().start_jobs(&ctx);
-        timbre_edge_http::serve(ctx, (*http).clone()).await
+        let acceptor = prepared_tls.map(|prepared| {
+            let acceptor = Arc::clone(&prepared.acceptor);
+            prepared.spawn_background(&ctx);
+            acceptor
+        });
+        timbre_edge_http::serve_with_acceptor(ctx, (*http).clone(), acceptor).await
     })
 }
 
@@ -215,7 +235,15 @@ mod tests {
             timbre_kernel::Logger::stdout(timbre_kernel::LogFilter::default()),
             std::sync::Arc::new(timbre_kernel::ThreadRuntime::new()),
         );
-        for name in ["serve", "help", "db", "db check", "db backup", "db prune"] {
+        for name in [
+            "serve",
+            "init",
+            "help",
+            "db",
+            "db check",
+            "db backup",
+            "db prune",
+        ] {
             let args: Vec<String> = name.split(' ').map(str::to_owned).collect();
             assert!(
                 kernel.find_command(&args).is_some(),

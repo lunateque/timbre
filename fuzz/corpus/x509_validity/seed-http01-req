@@ -1,0 +1,3 @@
+GET /.well-known/acme-challenge/tok_ABC-123 HTTP/1.1
+Host: example.com
+

@@ -6,6 +6,8 @@ use timbre_kernel::{Failure, FailureCode};
 pub(crate) const RUNTIME_FAILED: FailureCode = FailureCode::new("timbre.runtime_failed");
 /// `[server].data_dir` could not be created or kept owner-only; startup stops.
 pub(crate) const DATA_DIR_FAILED: FailureCode = FailureCode::new("timbre.data_dir_failed");
+/// `timbre init` could not create the starter configuration or admin setup.
+pub(crate) const INIT_FAILED: FailureCode = FailureCode::new("timbre.init_failed");
 /// A usage error whose `timbre.usage` line the handler already logged; exit 2.
 pub(crate) const USAGE: FailureCode = FailureCode::new("timbre.usage");
 /// A failed command whose explanatory line the handler already logged;
@@ -27,6 +29,12 @@ pub(crate) enum TimbreFailure {
         #[expect(dead_code, reason = "reaches the log through Debug")]
         reason: String,
     },
+    /// `timbre init` could not write its config or complete optional setup.
+    Init {
+        /// Human-readable cause recorded in logs.
+        #[expect(dead_code, reason = "reaches the log through Debug")]
+        reason: String,
+    },
     /// An unusable command line; the `timbre.usage` line is already logged.
     Usage,
     /// A failure already reported by the code raising this one; the exit
@@ -39,6 +47,7 @@ impl Failure for TimbreFailure {
         match self {
             Self::Runtime => RUNTIME_FAILED,
             Self::DataDir { .. } => DATA_DIR_FAILED,
+            Self::Init { .. } => INIT_FAILED,
             Self::Usage => USAGE,
             Self::Reported => REPORTED,
         }
@@ -47,7 +56,7 @@ impl Failure for TimbreFailure {
     fn status(&self) -> u16 {
         match self {
             Self::Usage => 400,
-            Self::Runtime | Self::DataDir { .. } | Self::Reported => 500,
+            Self::Runtime | Self::DataDir { .. } | Self::Init { .. } | Self::Reported => 500,
         }
     }
 
@@ -55,6 +64,7 @@ impl Failure for TimbreFailure {
         match self {
             Self::Runtime => "The server failed to start its runtime.",
             Self::DataDir { .. } | Self::Reported => "The server failed to start.",
+            Self::Init { .. } => "Initialization failed.",
             Self::Usage => "The command line is not usable.",
         }
     }

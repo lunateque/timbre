@@ -1,5 +1,57 @@
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
 use std::io;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 use tokio::sync::{RwLock, watch};
+
+static REQUEST_COUNTER: AtomicU64 = AtomicU64::new(1);
+/// The per-process part of every request id, taken from std's OS-seeded hash
+/// keys: processes that start in the same nanosecond still differ.
+static REQUEST_SEED: std::sync::LazyLock<u64> =
+    std::sync::LazyLock::new(|| RandomState::new().hash_one("timbre request id"));
+
+/// The next request id for log correlation (not cryptographic).
+pub(crate) fn next_request_id() -> u64 {
+    let counter = REQUEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+    *REQUEST_SEED ^ counter.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
+/// Monotonic burst-then-interval limiter preventing connection-rejection log floods.
+pub(super) struct LogThrottle {
+    started: Instant,
+    burst: u64,
+    interval_secs: u64,
+    seen: AtomicU64,
+    last_secs: AtomicU64,
+}
+
+impl LogThrottle {
+    pub(super) fn new(burst: u64, interval_secs: u64) -> Self {
+        Self {
+            started: Instant::now(),
+            burst,
+            interval_secs,
+            seen: AtomicU64::new(0),
+            last_secs: AtomicU64::new(0),
+        }
+    }
+
+    pub(super) fn allow(&self) -> bool {
+        let count = self.seen.fetch_add(1, Ordering::Relaxed) + 1;
+        let now = self.started.elapsed().as_secs();
+        if count <= self.burst {
+            self.last_secs.store(now, Ordering::Relaxed);
+            return true;
+        }
+        let prev = self.last_secs.load(Ordering::Relaxed);
+        now.saturating_sub(prev) >= self.interval_secs
+            && self
+                .last_secs
+                .compare_exchange(prev, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+    }
+}
 
 pub(super) struct Requests {
     cancelled: watch::Sender<bool>,
@@ -81,5 +133,14 @@ mod tests {
                 let late = requests.run(async { panic!("late request ran") }).await;
                 assert_eq!(late.unwrap_err().kind(), io::ErrorKind::Interrupted);
             });
+    }
+
+    #[test]
+    fn consecutive_request_ids_never_repeat() {
+        let mut seen: Vec<u64> = (0..1000).map(|_| next_request_id()).collect();
+        seen.sort_unstable();
+        let before = seen.len();
+        seen.dedup();
+        assert_eq!(seen.len(), before, "no two requests share one id");
     }
 }

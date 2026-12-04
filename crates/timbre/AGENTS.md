@@ -12,10 +12,13 @@ async handlers driven by `block_on`. `serve` creates `[server].data_dir`
 (mode 700 on Unix; a refused create or chmod is `timbre.data_dir_failed`),
 opens the database (a file owned by another user is refused by
 `edge/sqlite`, never trusted) and applies every registered migration before
-`Started` is published; every other command but `help` opens and migrates
-the same database on first use and shares the connection for the rest of
-the run. Built-in commands (`serve`, `help`, `db check`, `db backup`,
-`db prune`, and the bare `db` catch-all) are registered into the kernel
+`Started` is published; when `[tls].enabled = true`, `serve` prepares built-in
+post-quantum HTTPS via `timbre-edge-tls` before `Started`, spawns any reload /
+ACME background tasks, and hands the `TransportAcceptor` to `edge/http`. Every
+other command but `help` and `init` opens and migrates the same database on
+first use and shares the connection for the rest of the run. Built-in commands
+(`serve`, `init`, `help`, `db check`, `db backup`, `db prune`, and the bare `db`
+catch-all) are registered into the kernel
 command table through `Registry::command` before `finish`, and dispatch
 consults `Kernel::find_command` only: a module that registers e.g.
 `db vacuum` coexists with them, a module that registers `db check` fails
@@ -30,9 +33,11 @@ work reaches the database, and then logs `timbre.stopped`; the HTTP edge
 has already returned from its own drain by then. The process exit is 0 on success, 2 on a usage error (an
 unusable command line, an unknown verb, a backup destination that exists
 without `--force`, a missing target, a wrong-positioned flag; each logged
-as `timbre.usage` with `reason`), 1 on any other failure. `--force` and
-`--yes` are accepted in any position of their command; each belongs to
-exactly one of them (`--force` to `backup`, `--yes` to `prune`).
+as `timbre.usage` with `reason`), 1 on any other failure. `--force` and `--yes` are accepted in any position of their command (`--force`
+belongs to `db backup` and `init`, `--yes` to `db prune`). Implicit CWD
+`./timbre.toml` pickup refuses symlinks, foreign owners, group/world-writable
+files and world-writable working directories on Unix; `init` never loads CWD
+`./timbre.toml` and validates the generated file without `TIMBRE_*` overrides.
 
 ## Ports
 
@@ -58,6 +63,12 @@ Publishes `signals::Started` and `signals::ServerDrained`.
   `code`, `message`, `reason`.
 - `timbre.config_failed` (error): a section the startup reads is
   malformed; `code`, `message`.
+- `timbre.config_loaded` (info): a configuration file was loaded; `source`
+  (`explicit`, `env` or `cwd`) and `path`.
+- `timbre.config_permissive` (warn, unfiltered): an explicit/env configuration
+  file is world-writable on Unix; `source`, `path`, `mode`.
+- `timbre.init_completed` (info): `timbre init` wrote a starter config and
+  prepared `data_dir`; `config`, `data_dir`, `tls`.
 - `timbre.database_failed` (error): the database could not be opened,
   protected or migrated; the `code` is the original failure's own — never
   relabeled as `sqlite.open_failed` — with its `message` and `reason`.
@@ -76,6 +87,8 @@ Publishes `signals::Started` and `signals::ServerDrained`.
 - `timbre.data_dir_failed` (`TimbreFailure::DataDir`): `[server].data_dir`
   could not be created or kept owner-only (mode 700 refused on Unix); the
   binary owns this step, so it is never reported as `sqlite.open_failed`.
+- `timbre.init_failed` (`TimbreFailure::Init`): `timbre init` could not write
+  its configuration file or complete optional admin provisioning.
 - `timbre.usage` (`TimbreFailure::Usage`): a usage error the `db` handlers
   raised after their own `timbre.usage` line; the exit is 2 and no second
   line belongs to it.

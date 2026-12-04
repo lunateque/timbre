@@ -157,7 +157,19 @@ where
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+        let this = self.get_mut();
+        if this.failed {
+            return Poll::Ready(Err(Self::stalled()));
+        }
+        match Pin::new(&mut this.inner).poll_shutdown(cx) {
+            Poll::Ready(result) => {
+                this.progress();
+                Poll::Ready(result)
+            }
+            // Over TLS, shutdown flushes a `close_notify` alert that stalls on
+            // a full peer receive window just like a write or flush.
+            Poll::Pending => this.on_blocked(cx).map(Err),
+        }
     }
 }
 
