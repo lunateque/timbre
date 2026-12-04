@@ -57,8 +57,9 @@ pub struct PlaylistSummaryWire {
     pub created: String,
     /// Last modification timestamp (RFC 3339).
     pub changed: String,
-    /// Cover art id (prefixed `pl-<id>`).
-    pub cover_art: String,
+    /// Cover art id (`pl-<id>`), omitted when the playlist has no entries.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover_art: Option<String>,
 }
 
 /// Full playlist with ordered entries.

@@ -4,7 +4,8 @@ use crate::xml::{escape_attr, escape_text, render_envelope};
 use timbre_edge_subsonic::model::{
     AlbumInfoWire, AlbumWithSongsWire, ArtistInfo2Wire, ArtistWithAlbumsWire, Envelope,
     ExtensionWire, GenreWire, GenresWire, IndexArtistWire, LyricsListWire, NowPlayingWire, Payload,
-    SearchResult2Wire, StarredLegacyWire, StreamDetailsWire, TranscodeDecisionWire, UserWire,
+    PlaylistSummaryWire, PlaylistsWire, SearchResult2Wire, StarredLegacyWire, StreamDetailsWire,
+    TranscodeDecisionWire, UserWire,
 };
 use timbre_edge_subsonic::model_media::{
     AlbumId3Wire, ArtistId3Wire, ArtistRefWire, ChildWire, ContributorWire, DiscTitleWire,
@@ -357,4 +358,41 @@ fn renders_transcode_decision_extensions_info_search2_and_starred() {
     assert!(starred.contains(
         r#"<starred><artist id="ar-1" name="Alpha" starred="2026-01-01T00:00:00Z"/></starred>"#
     ));
+}
+
+#[test]
+fn renders_playlists_omitting_cover_art_when_absent() {
+    let playlists = xml_string(&Envelope::ok(Payload::Playlists(PlaylistsWire {
+        playlist: vec![
+            PlaylistSummaryWire {
+                id: "p0".to_owned(),
+                name: "Empty".to_owned(),
+                comment: None,
+                owner: "alice".to_owned(),
+                public: false,
+                song_count: 0,
+                duration: 0,
+                created: "2026-01-01T00:00:00Z".to_owned(),
+                changed: "2026-01-01T00:00:00Z".to_owned(),
+                cover_art: None,
+            },
+            PlaylistSummaryWire {
+                id: "p1".to_owned(),
+                name: "Full".to_owned(),
+                comment: None,
+                owner: "alice".to_owned(),
+                public: true,
+                song_count: 2,
+                duration: 240,
+                created: "2026-01-01T00:00:00Z".to_owned(),
+                changed: "2026-01-01T00:00:00Z".to_owned(),
+                cover_art: Some("pl-p1".to_owned()),
+            },
+        ],
+    })));
+    assert!(playlists.contains(
+        r#"<playlist id="p0" name="Empty" owner="alice" public="false" songCount="0" duration="0" created="2026-01-01T00:00:00Z" changed="2026-01-01T00:00:00Z"/>"#
+    ));
+    assert!(playlists.contains(r#"<playlist id="p1" name="Full""#));
+    assert!(playlists.contains(r#"coverArt="pl-p1"/>"#));
 }

@@ -321,7 +321,9 @@ pub fn playlist_summary_wire(summary: &PlaylistSummary) -> PlaylistSummaryWire {
         duration: summary.duration.as_secs(),
         created: format_rfc3339(summary.created_at),
         changed: format_rfc3339(summary.updated_at),
-        cover_art: format!("pl-{}", summary.id),
+        // Empty playlists have no tracks for `getCoverArt` to resolve, so
+        // advertising `pl-<id>` causes clients to fetch a guaranteed error 70.
+        cover_art: (summary.song_count > 0).then(|| format!("pl-{}", summary.id)),
     }
 }
 
@@ -349,5 +351,35 @@ pub fn lyrics_to_structured(track: &Track, lyrics: &Lyrics) -> StructuredLyricsW
                 value: l.text.to_string(),
             })
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+    use timbre_kernel::identity::UserName;
+
+    fn summary(id: &str, song_count: u64) -> PlaylistSummary {
+        PlaylistSummary {
+            id: id.to_owned(),
+            name: "Mix".to_owned(),
+            comment: None,
+            owner: UserName::normalize("alice").unwrap(),
+            public: false,
+            song_count,
+            duration: Duration::from_secs(song_count * 120),
+            created_at: UNIX_EPOCH,
+            updated_at: UNIX_EPOCH,
+        }
+    }
+
+    #[test]
+    fn playlist_cover_art_is_omitted_when_empty_and_present_when_populated() {
+        let empty = serde_json::to_value(playlist_summary_wire(&summary("p0", 0))).unwrap();
+        assert!(empty.get("coverArt").is_none());
+
+        let populated = serde_json::to_value(playlist_summary_wire(&summary("p1", 2))).unwrap();
+        assert_eq!(populated["coverArt"], "pl-p1");
     }
 }

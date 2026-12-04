@@ -52,7 +52,7 @@ fn write_playlist_summary_attrs(w: &mut XmlWriter, summary: &PlaylistSummaryWire
     w.attr_num("duration", *duration);
     w.attr("created", created);
     w.attr("changed", changed);
-    w.attr("coverArt", cover_art);
+    w.attr_opt("coverArt", cover_art.as_deref());
 }
 
 pub(crate) fn write_lyrics(
