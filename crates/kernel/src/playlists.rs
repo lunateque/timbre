@@ -209,4 +209,19 @@ pub trait Playlists: Port {
         cursor: SyncCursor,
         limit: usize,
     ) -> Fallible<PlaylistSyncPage>;
+
+    /// Return the subset of `candidates` currently referenced by any playlist
+    /// owned by `owner`, used by the entity membership sweep.
+    ///
+    /// # Errors
+    /// Returns `kernel.page_too_large` when `candidates.len() > MAX_PAGE_LIMIT`,
+    /// or a storage failure.
+    fn referenced_tracks(
+        &self,
+        _ctx: &Ctx,
+        _owner: &UserName,
+        _candidates: &[&str],
+    ) -> Fallible<Vec<String>> {
+        Ok(Vec::new())
+    }
 }

@@ -23,6 +23,7 @@ const ALLOWED: &[&str] = &[
     "docs",
     "fuzz",
     "justfile",
+    "plugin-sdk",
     "rust-toolchain.toml",
     "rustfmt.toml",
     "typos.toml",
