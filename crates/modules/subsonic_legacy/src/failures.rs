@@ -12,6 +12,9 @@ pub const KEY_IO: FailureCode = FailureCode::new("subsonic_legacy.key_io");
 pub const NOT_CONFIGURED: FailureCode = FailureCode::new("subsonic_legacy.not_configured");
 /// A rendered XML 1.0 response exceeded the configured output byte ceiling.
 pub const RESPONSE_TOO_LARGE: FailureCode = FailureCode::new("subsonic_legacy.response_too_large");
+/// Storing another device secret would exceed the per-user legacy verification cap.
+pub const DEVICE_LIMIT_REACHED: FailureCode =
+    FailureCode::new("subsonic_legacy.device_limit_reached");
 
 /// Errors produced by the `subsonic_legacy` module.
 #[derive(Debug)]
@@ -29,6 +32,8 @@ pub enum LegacyFailure {
     NotConfigured,
     /// Rendered XML exceeded the maximum allowed response byte budget.
     ResponseTooLarge,
+    /// Storing another legacy secret copy would exceed `MAX_USER_DEVICES`.
+    DeviceLimitReached,
 }
 
 impl LegacyFailure {
@@ -46,6 +51,7 @@ impl Failure for LegacyFailure {
             Self::KeyIo { .. } => KEY_IO,
             Self::NotConfigured => NOT_CONFIGURED,
             Self::ResponseTooLarge => RESPONSE_TOO_LARGE,
+            Self::DeviceLimitReached => DEVICE_LIMIT_REACHED,
         }
     }
 
@@ -56,6 +62,7 @@ impl Failure for LegacyFailure {
             | Self::KeyIo { .. }
             | Self::ResponseTooLarge => 500,
             Self::NotConfigured => 503,
+            Self::DeviceLimitReached => 409,
         }
     }
 
@@ -66,6 +73,9 @@ impl Failure for LegacyFailure {
             Self::KeyIo { .. } => "The legacy Subsonic key file could not be accessed.",
             Self::NotConfigured => "Legacy Subsonic storage is not configured.",
             Self::ResponseTooLarge => "The XML response exceeded the maximum allowed size.",
+            Self::DeviceLimitReached => {
+                "This user has reached the maximum number of legacy Subsonic devices."
+            }
         }
     }
 }

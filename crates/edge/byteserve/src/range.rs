@@ -54,20 +54,26 @@ pub fn parse_range_header(raw: &[u8], total_size: u64) -> RangeResult {
     if set.is_empty() {
         return RangeResult::Ignored(RangeAsk::Invalid);
     }
-    if set.contains(',') {
-        let mut count: u16 = 0;
-        for part in set.split(',') {
-            if !trim_ows(part).is_empty() {
-                count = count.saturating_add(1);
-            }
+    // RFC 9110 sections 5.6.1.2 and 14.2 require recipients to parse and ignore
+    // empty list elements (e.g. `bytes=0-9,`, `bytes=, 0-9`). Total header size
+    // is already capped at `MAX_RANGE_HEADER_BYTES`, bounding empty elements.
+    let mut single: Option<&str> = None;
+    let mut count: u16 = 0;
+    for part in set.split(',') {
+        let item = trim_ows(part);
+        if item.is_empty() {
+            continue;
         }
-        return if count > 1 {
-            RangeResult::Ignored(RangeAsk::Multi(count))
-        } else {
-            RangeResult::Ignored(RangeAsk::Invalid)
-        };
+        count = count.saturating_add(1);
+        if count == 1 {
+            single = Some(item);
+        }
     }
-    parse_single_spec(set, total_size)
+    match (count, single) {
+        (0, _) => RangeResult::Ignored(RangeAsk::Invalid),
+        (1, Some(spec)) => parse_single_spec(spec, total_size),
+        _ => RangeResult::Ignored(RangeAsk::Multi(count)),
+    }
 }
 
 fn parse_single_spec(spec: &str, total_size: u64) -> RangeResult {
@@ -171,4 +177,36 @@ fn cmp_decimal(a: &str, b: &str) -> std::cmp::Ordering {
 
 pub(crate) fn trim_ows(text: &str) -> &str {
     text.trim_matches(|c: char| c == ' ' || c == '\t')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_list_elements_around_single_range_satisfy_rfc9110() {
+        let expected = RangeResult::Satisfied(ByteSpan::new(0, 9).unwrap());
+        for raw in [
+            b"bytes=0-9,".as_slice(),
+            b"bytes=0-9, ".as_slice(),
+            b"bytes=, 0-9".as_slice(),
+            b"bytes=, 0-9, ,".as_slice(),
+        ] {
+            assert_eq!(parse_range_header(raw, 100), expected, "for {raw:?}");
+        }
+        assert_eq!(
+            parse_range_header(b"bytes=50-60,", 10),
+            RangeResult::Unsatisfiable(RangeAsk::Single(ByteSpan::new(50, 60).unwrap()))
+        );
+        assert_eq!(
+            parse_range_header(b"bytes=0-1,, 2-3,", 100),
+            RangeResult::Ignored(RangeAsk::Multi(2))
+        );
+        for empty in [b"bytes=,".as_slice(), b"bytes= , , ".as_slice()] {
+            assert_eq!(
+                parse_range_header(empty, 100),
+                RangeResult::Ignored(RangeAsk::Invalid)
+            );
+        }
+    }
 }

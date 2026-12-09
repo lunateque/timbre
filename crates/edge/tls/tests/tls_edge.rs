@@ -282,7 +282,7 @@ fn serves_https_with_pq_kx_http2_http1_hsts_timeouts_and_latency() {
             "post-TLS stalled HTTP/2 preface must close within header_read_timeout"
         );
 
-        // 6. Loopback PQ handshake latency check (ADR 0002: <5 ms release).
+        // 6. Loopback PQ handshake latency check (<5 ms median in release).
         let mut samples = Vec::new();
         for _ in 0..5 {
             let t0 = Instant::now();

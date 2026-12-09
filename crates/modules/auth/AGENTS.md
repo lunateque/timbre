@@ -11,7 +11,8 @@ and `device` commands.
 List commands write to stdout regardless of the log filter. The directory
 skips an invalid stored account name and warns once per name per process.
 Device labels contain 1–64 characters (no Unicode controls or format
-characters); default and explicit expiry are 1–36500 days.
+characters); default and explicit expiry are 1–36500 days; each user may hold
+at most 64 devices (reissuing an existing device succeeds at the cap).
 
 A key reads `<prefix>_<secret>`: thirteen base32 characters that find the
 row, an underscore, and fifty-two that prove it. Only the SHA-256 digest of
@@ -60,7 +61,7 @@ allowed even when no registered module still declares it. Subscribes to nothing.
 
 `kernel.usage` for malformed commands; `auth.invalid_config`,
 `auth.stored_user_invalid`, `auth.not_found`, `auth.forbidden`,
-`auth.exists`, `auth.unknown_permission`,
+`auth.exists`, `auth.unknown_permission`, `auth.device_limit_reached`,
 and `auth.not_configured`.
 The `Directory` port pages its lists and uses `kernel.page_too_large` for
 oversize pages and `kernel.cursor_invalid` for malformed cursors; the CLI

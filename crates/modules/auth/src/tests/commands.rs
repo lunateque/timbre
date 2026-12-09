@@ -1,7 +1,7 @@
 //! What the `user` and `device` commands write, publish and refuse.
 
 use super::Fixture;
-use crate::failures::{EXISTS, NOT_FOUND, UNKNOWN_PERMISSION};
+use crate::failures::{DEVICE_LIMIT_REACHED, EXISTS, NOT_FOUND, UNKNOWN_PERMISSION};
 use timbre_kernel::failures::{OUTPUT_FAILED, USAGE};
 
 #[test]
@@ -344,4 +344,38 @@ fn diagnostics_keep_user_input_out_of_public_messages() {
         crate::failures::AuthFailure::NotConfigured.boxed().status(),
         503
     );
+}
+
+#[test]
+fn issuing_more_than_64_devices_for_one_user_is_refused_until_one_is_revoked() {
+    let auth = Fixture::new();
+    auth.run("user add alice").unwrap();
+    auth.run("user add bob").unwrap();
+
+    let mut first_id = String::new();
+    for i in 1..=64 {
+        auth.issue(&format!("device issue alice phone-{i}"));
+        if i == 1 {
+            first_id = auth.last_device();
+        }
+    }
+
+    // The 65th device for alice is rejected cleanly with 409 auth.device_limit_reached.
+    let err = auth.run("device issue alice phone-65").unwrap_err();
+    assert_eq!(err.code(), DEVICE_LIMIT_REACHED);
+    assert_eq!(err.status(), 409);
+    assert_eq!(
+        auth.dump("SELECT count(*) FROM auth_devices"),
+        vec!["64".to_owned()]
+    );
+
+    // Reissuing an existing device at the 64-device cap still succeeds.
+    auth.issue(&format!("device reissue {first_id}"));
+
+    // Another user has an independent 64-device quota.
+    auth.issue("device issue bob phone-1");
+
+    // Revoking one of alice's devices frees a slot for issuing a replacement.
+    auth.run(&format!("device revoke {first_id}")).unwrap();
+    auth.issue("device issue alice phone-65");
 }

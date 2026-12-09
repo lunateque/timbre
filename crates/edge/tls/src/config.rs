@@ -34,7 +34,7 @@ pub enum TlsMode {
     SelfSigned,
 }
 
-/// Which `rustls` cryptographic provider to use (ADR 0002).
+/// Which `rustls` cryptographic provider to use.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 pub enum TlsProviderChoice {
     /// Pick `graviola` when CPU features allow it, else fall back to `aws-lc-rs`.

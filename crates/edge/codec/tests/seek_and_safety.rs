@@ -324,8 +324,9 @@ fn hostile_headers_corrupt_streams_and_unseekable_offsets_fail_with_typed_codes(
 
 #[test]
 fn padding_bomb_ogg_flood_and_extreme_samples_are_bounded() {
-    // Lying tiny WAV claiming 1 hour of audio (estimate_content_length=true) hits
-    // the silence-padding cap cleanly instead of OOMing.
+    // Lying tiny WAV claiming 1 hour of audio (estimate_content_length=true)
+    // fails tail verification upfront and falls back cleanly to chunked framing
+    // without padding 1 hour of silence or OOMing.
     let bomb_wav = support::make_wav(48_000, 1, &vec![0.1f32; 4_800], Some(48_000 * 3600));
     let tmp_bomb = support::TempAudio::write("wav", &bomb_wav).unwrap();
     let bomb_cfg = TranscodeConfig {
@@ -338,10 +339,18 @@ fn padding_bomb_ogg_flood_and_extreme_samples_are_bounded() {
         container_hint: "wav".to_owned(),
         codec_hint: "pcm".to_owned(),
     };
-    let err = TranscodePipeline::open_and_prime(tmp_bomb.open().unwrap(), &bomb_cfg, 4096)
-        .err()
-        .unwrap();
-    assert_eq!(err.code(), failures::INVALID);
+    let head = probe_head_only(tmp_bomb.open().unwrap(), &bomb_cfg).unwrap();
+    assert_eq!(head.content_length, None);
+    let (declared, _, bytes, mismatch) = run_all(tmp_bomb.open().unwrap(), &bomb_cfg).unwrap();
+    assert_eq!(declared, None);
+    assert!(!mismatch);
+    assert!(
+        bytes.len() < 8_192,
+        "lying 1-hour WAV must not pad silence, got {} bytes",
+        bytes.len()
+    );
+    let (_, pcm) = decode_ogg_opus_pcm(&bytes).unwrap();
+    assert_ne!(pcm.len(), 0);
 
     // Foreign-serial Ogg page flood after valid Opus headers hits MAX_SKIPPED_PAGES.
     let mut flood_ogg = Vec::new();

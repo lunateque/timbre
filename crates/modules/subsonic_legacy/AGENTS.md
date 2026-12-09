@@ -41,7 +41,11 @@ are enabled.
 ## Signals
 
 - Subscribes to `timbre_kernel::signals::DeviceIssued` to encrypt and store a
-  recoverable copy of the issued device secret bound to `(user, device)`.
+  recoverable copy of the issued device secret bound to `(user, device)` up to
+  64 active copies per user (reissuing an existing device succeeds at the cap;
+  at the cap, expired or offline-revoked copies are reclaimed via `Directory`
+  before rejecting overflow copies so older active devices are never silently
+  locked out).
 - Subscribes to `timbre_kernel::signals::DeviceRevoked` to delete the stored
   copy for that device.
 - Subscribes to `timbre_kernel::signals::UserRemoved` and
@@ -59,3 +63,5 @@ are enabled.
   or startup configuration validation has not run.
 - `subsonic_legacy.response_too_large`: a rendered XML 1.0 payload exceeded the
   16 MiB response cap.
+- `subsonic_legacy.device_limit_reached`: storing another legacy secret copy
+  would exceed the 64-device per-user verification cap.

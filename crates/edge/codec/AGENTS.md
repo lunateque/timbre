@@ -13,8 +13,12 @@ caps Symphonia probe/seek reads at 16 MiB so unindexed containers fail cleanly,
 and bounds seek discard (10 s, reflected in clamped `actual_start`) and
 unseekable decode-skip (30 s, clamping exact-length raw ADTS seeks past EOF
 within 30 s). Exact length estimation is supported for Ogg Opus (CBR with fixed
-packets per page) and CBR MP3, with a backstop that preserves stream framing if
-a container header lies. Both `TranscodePipeline::open_and_prime` and
+packets per page) and CBR MP3: before committing a fixed `Content-Length`,
+containers whose declared duration exceeds the 5 s tail-verification margin are
+probed near their tail and fall back to chunked framing (`content_length: None`)
+if decodable audio does not reach within that margin, while the encoder backstop
+preserves stream framing for smaller header discrepancies. Both
+`TranscodePipeline::open_and_prime` and
 `probe_head_only` (which seeks without allocating a PCM decoder) report the
 exact post-seek `actual_start` offset in `ProbeInfo`.
 

@@ -8,7 +8,7 @@ all-features = true
 
 [advisories]
 # `paste` is a proc-macro with no runtime surface and no CVE; it is archived,
-# and lofty 0.25.5 (pinned by the library ADR) is its only path into the tree.
+# and lofty 0.25.5 (used by edge/tags) is its only path into the tree.
 ignore = [{ id = "RUSTSEC-2024-0436", reason = "unmaintained proc-macro pulled in by lofty" }]
 
 [licenses]

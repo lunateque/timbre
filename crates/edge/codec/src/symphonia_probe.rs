@@ -192,34 +192,19 @@ pub(crate) fn open_format_capped(
     ))
 }
 
-pub(crate) fn resolve_raw_exact(
-    format_id: FormatId,
-    num_frames: Option<u64>,
-    scan_handle: Option<File>,
-    need_exact: bool,
-) -> Fallible<Option<u64>> {
-    if !need_exact || !matches!(format_id, FORMAT_ID_MP3 | FORMAT_ID_ADTS) {
-        return Ok(num_frames);
-    }
-    let Some(mut file) = scan_handle else {
-        return Ok(None);
-    };
-    scan_confirmed_raw(format_id, num_frames, &mut file)
-}
-
 pub(crate) fn scan_confirmed_raw(
     format_id: FormatId,
     num_frames: Option<u64>,
     file: &mut File,
-) -> Fallible<Option<u64>> {
+) -> Fallible<(Option<u64>, bool)> {
     if format_id == FORMAT_ID_MP3 {
         match scan_mp3_if_headerless(file)? {
-            Mp3Scan::HasHeaderTag => Ok(num_frames),
-            Mp3Scan::ExactSamples(n) => Ok(Some(n)),
-            Mp3Scan::Unknown => Ok(None),
+            Mp3Scan::HasHeaderTag => Ok((num_frames, false)),
+            Mp3Scan::ExactSamples(n) => Ok((Some(n), true)),
+            Mp3Scan::Unknown => Ok((None, true)),
         }
     } else {
-        scan_adts_samples(file)
+        Ok((scan_adts_samples(file)?, true))
     }
 }
 

@@ -13,9 +13,9 @@ use timbre_kernel::Fallible;
 
 use crate::failures;
 use crate::symphonia_probe::{
-    SeekBudget, SeekPlan, TrackInfo, open_format_capped, resolve_raw_exact, scan_confirmed_raw,
-    seek_format,
+    SeekBudget, SeekPlan, TrackInfo, open_format_capped, scan_confirmed_raw, seek_format,
 };
+use crate::tail::{needs_tail_check, verify_symphonia_tail};
 
 const MAX_CONSECUTIVE_DECODE_ERRORS: u32 = 64;
 const MAX_CONSECUTIVE_EMPTY_PACKETS: u32 = 64;
@@ -44,22 +44,26 @@ fn open_for_seek(
     file: File,
     container_hint: &str,
     need_exact_samples: bool,
+    keep_open_at_start: bool,
 ) -> Fallible<OpenedFormat> {
-    let scan_handle = if need_exact_samples {
+    let mut reopen_handle = if need_exact_samples {
         Some(file.try_clone().map_err(failures::io)?)
     } else {
         None
     };
     let (mut format, mut info, mut budget) = open_format_capped(file, container_hint)?;
     let format_id = format.format_info().format;
-    let total_samples = if need_exact_samples
+    let mut scanned_to_eof = false;
+    let mut total_samples = if need_exact_samples
         && matches!(format_id, FORMAT_ID_MP3 | FORMAT_ID_ADTS)
-        && let Some(mut handle) = scan_handle
+        && let Some(handle) = reopen_handle.as_mut()
     {
         drop(format);
-        let scanned = scan_confirmed_raw(format_id, info.num_frames, &mut handle)?;
+        let (scanned, verified) = scan_confirmed_raw(format_id, info.num_frames, handle)?;
+        scanned_to_eof = verified;
         handle.seek(SeekFrom::Start(0)).map_err(failures::io)?;
-        let reopened = open_format_capped(handle, container_hint)?;
+        let clone = handle.try_clone().map_err(failures::io)?;
+        let reopened = open_format_capped(clone, container_hint)?;
         format = reopened.0;
         info = reopened.1;
         budget = reopened.2;
@@ -67,6 +71,25 @@ fn open_for_seek(
     } else {
         info.num_frames
     };
+
+    if need_exact_samples
+        && !scanned_to_eof
+        && let Some(total) = total_samples
+        && needs_tail_check(total, info.sample_rate)
+    {
+        if !verify_symphonia_tail(format.as_mut(), &budget, &info, total) {
+            total_samples = None;
+        }
+        if keep_open_at_start && let Some(mut handle) = reopen_handle.take() {
+            drop(format);
+            handle.seek(SeekFrom::Start(0)).map_err(failures::io)?;
+            let reopened = open_format_capped(handle, container_hint)?;
+            format = reopened.0;
+            info = reopened.1;
+            budget = reopened.2;
+        }
+    }
+
     Ok(OpenedFormat {
         format,
         info,
@@ -85,25 +108,16 @@ pub(crate) fn probe_symphonia_at_offset(
     need_exact_samples: bool,
 ) -> Fallible<SymphoniaProbe> {
     if time_offset.is_zero() {
-        let scan_handle = if need_exact_samples {
-            Some(file.try_clone().map_err(failures::io)?)
-        } else {
-            None
-        };
-        let (format, info, _budget) = open_format_capped(file, container_hint)?;
-        let format_id = format.format_info().format;
-        drop(format);
-        let total_samples =
-            resolve_raw_exact(format_id, info.num_frames, scan_handle, need_exact_samples)?;
+        let opened = open_for_seek(file, container_hint, need_exact_samples, false)?;
         return Ok(SymphoniaProbe {
-            sample_rate: info.sample_rate,
-            channels: info.channels,
-            total_samples,
+            sample_rate: opened.info.sample_rate,
+            channels: opened.info.channels,
+            total_samples: opened.total_samples,
             actual_start_sample: 0,
         });
     }
 
-    let mut opened = open_for_seek(file, container_hint, need_exact_samples)?;
+    let mut opened = open_for_seek(file, container_hint, need_exact_samples, true)?;
     let exact_total = opened.format_id != FORMAT_ID_ADTS || need_exact_samples;
     let plan = seek_format(
         opened.format.as_mut(),
@@ -145,7 +159,7 @@ impl SymphoniaFileDecoder {
         time_offset: Duration,
         need_exact_samples: bool,
     ) -> Fallible<Self> {
-        let mut opened = open_for_seek(file, container_hint, need_exact_samples)?;
+        let mut opened = open_for_seek(file, container_hint, need_exact_samples, true)?;
         let plan = if time_offset.is_zero() {
             SeekPlan {
                 actual_start_sample: 0,

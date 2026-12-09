@@ -309,3 +309,20 @@ fn pad_opus_code0(packet: &[u8], target_len: usize, out: &mut Vec<u8>) -> Fallib
     out.resize(out.len() + zero_pad, 0);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_length_padding_cap_rejects_excessive_shortfall() {
+        let mut out = Vec::new();
+        let target_k = MAX_EXACT_PAD_PACKETS + 10;
+        let target_g = target_k * PACKET_SAMPLES_48K;
+        let mut enc =
+            StreamingOpusEncoder::new(1, 48_000, 128, Some((target_k, target_g)), 1, &mut out)
+                .unwrap();
+        let err = enc.finish(&mut out).unwrap_err();
+        assert_eq!(err.code(), failures::INVALID);
+    }
+}

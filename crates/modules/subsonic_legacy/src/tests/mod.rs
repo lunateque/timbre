@@ -1,5 +1,6 @@
 //! Unit and module tests for `timbre-subsonic_legacy`.
 
+mod device_cap;
 mod fakes;
 mod keyfile;
 mod provider;

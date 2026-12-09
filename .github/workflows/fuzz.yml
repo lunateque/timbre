@@ -47,7 +47,7 @@ jobs:
       - name: Run ${{ matrix.target }} for ${{ github.event.inputs.minutes || '10' }} minutes
         working-directory: fuzz
         # Running from `fuzz/` is what selects nightly; `-timeout=10` is
-        # libFuzzer's own hang oracle, per ADR 0003.
+        # libFuzzer's own hang oracle.
         run: |
           budget="$(( (${{ github.event.inputs.minutes || '10' }}) * 60 ))"
           cargo fuzz run '${{ matrix.target }}' -- -dict=dict/timbre.dict -timeout=10 -max_total_time="$budget"

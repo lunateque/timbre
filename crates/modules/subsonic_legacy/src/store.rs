@@ -50,6 +50,39 @@ pub(crate) fn count_for_user(sql: &Connection, user_name: &UserName) -> Fallible
         .map_err(query_error)
 }
 
+/// Check whether `device_id` already has a stored secret copy under `user_name`.
+pub(crate) fn has_device_for_user(
+    sql: &Connection,
+    device_id: &str,
+    user_name: &UserName,
+) -> Fallible<bool> {
+    sql.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM subsonic_legacy_secrets WHERE device_id = ?1 AND user_name = ?2)",
+    )
+    .map_err(query_error)?
+    .query_row(params![device_id, user_name.as_str()], |row| {
+        Ok(row.get::<_, i64>(0)? != 0)
+    })
+    .map_err(query_error)
+}
+
+/// List stored `(device_id, key_prefix)` pairs belonging to `user_name`.
+pub(crate) fn device_entries_for_user(
+    sql: &Connection,
+    user_name: &UserName,
+) -> Fallible<Vec<(String, String)>> {
+    sql.prepare_cached(
+        "SELECT device_id, key_prefix FROM subsonic_legacy_secrets WHERE user_name = ?1",
+    )
+    .map_err(query_error)?
+    .query_map(params![user_name.as_str()], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })
+    .map_err(query_error)?
+    .collect::<Result<Vec<_>, _>>()
+    .map_err(query_error)
+}
+
 /// Delete the encrypted secret copy for `device_id`.
 pub(crate) fn delete_device(sql: &Connection, device_id: &str) -> Fallible<usize> {
     sql.prepare_cached("DELETE FROM subsonic_legacy_secrets WHERE device_id = ?1")
@@ -77,7 +110,10 @@ pub(crate) fn delete_user(sql: &Connection, user_name: &UserName) -> Fallible<Ve
     Ok(device_ids)
 }
 
-/// Load up to `limit` newest encrypted secret rows for `user_name`.
+/// Load up to `limit` stored encrypted secret rows for `user_name`.
+///
+/// Ordered oldest-first so if an upgraded database ever holds extra rows past
+/// the enforced cap, existing devices stay ahead of overflow rows.
 pub(crate) fn secrets_for_user(
     sql: &Connection,
     user_name: &UserName,
@@ -88,7 +124,7 @@ pub(crate) fn secrets_for_user(
         "SELECT device_id, key_prefix, ciphertext \
          FROM subsonic_legacy_secrets \
          WHERE user_name = ?1 \
-         ORDER BY issued_at DESC, device_id \
+         ORDER BY issued_at ASC, device_id \
          LIMIT ?2",
     )
     .map_err(query_error)?

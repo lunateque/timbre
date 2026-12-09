@@ -1,7 +1,7 @@
 //! Built-in post-quantum HTTPS edge crate for Timbre.
 //!
-//! Terminates TLS 1.3 (and optional TLS 1.2) using `rustls` with ADR 0002
-//! Option A provider selection (`rustls-graviola` on AVX2/ARMv8-CE CPUs with
+//! Terminates TLS 1.3 (and optional TLS 1.2) using `rustls` with hybrid
+//! provider selection (`rustls-graviola` on AVX2/ARMv8-CE CPUs with
 //! automatic `aws-lc-rs` fallback so `X25519MLKEM768` stays active on every
 //! supported CPU), true server-side PQ preference, hot-reloading PEM files,
 //! self-signed certificate storage, and automatic ACME (`tls-alpn-01` and

@@ -289,3 +289,17 @@ fn deinterleave_block(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_length_padding_cap_rejects_excessive_shortfall() {
+        let mut out = Vec::new();
+        let mut enc =
+            StreamingMp3Encoder::new(48_000, 1, 128, Some(MAX_EXACT_PAD_FRAMES + 10)).unwrap();
+        let err = enc.finish(&mut out).unwrap_err();
+        assert_eq!(err.code(), failures::INVALID);
+    }
+}

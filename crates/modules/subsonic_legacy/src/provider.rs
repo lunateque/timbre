@@ -32,7 +32,7 @@ const MIN_CRYPTO_WORK: usize = 4;
 /// Maximum byte length accepted for the Subsonic `s` salt parameter.
 const MAX_SALT_BYTES: usize = 256;
 /// Safety bound on `Directory::devices` pagination walks.
-const MAX_DEVICE_PAGES: usize = 64;
+pub(crate) const MAX_DEVICE_PAGES: usize = 64;
 
 /// Dummy SHA-256 digest used when malformed password input runs dummy crypto work.
 const DUMMY_SHA256: Digest = Digest::from_bytes([0x5a; 32]);

@@ -18,6 +18,7 @@ pub mod pipeline;
 pub mod resample;
 mod scan;
 mod symphonia_probe;
+mod tail;
 
 pub use dsp::{
     MAX_CHANNELS, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE, choose_output_bitrate, choose_output_channels,

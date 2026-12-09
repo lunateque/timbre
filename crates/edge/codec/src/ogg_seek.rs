@@ -12,6 +12,7 @@ use crate::ogg::{CAPTURE_PATTERN, MAX_SEGMENTS, PAGE_HEADER_LEN, ogg_crc32_page}
 const REVERSE_SCAN_BYTES: u64 = 65_536;
 const PAGE_SEARCH_WINDOW: usize = 131_072;
 const MAX_CRC_ATTEMPTS_PER_WINDOW: u32 = 64;
+const HEADER_TYPE_EOS: u8 = 0x04;
 
 /// One CRC-verified Ogg page read sequentially from a file.
 pub(crate) struct ParsedPage {
@@ -23,10 +24,17 @@ pub(crate) struct ParsedPage {
 }
 
 /// Read the next Ogg page from `file`'s current cursor position and verify its CRC.
-pub(crate) fn read_page_at_cursor(file: &mut File) -> Fallible<Option<ParsedPage>> {
+///
+/// When `allow_truncated_eof` is `true` (audio body streaming), hitting EOF mid-page
+/// ends the stream cleanly as `Ok(None)` while corrupt magic or CRC mismatches still
+/// return `codec.invalid`.
+pub(crate) fn read_page_at_cursor(
+    file: &mut File,
+    allow_truncated_eof: bool,
+) -> Fallible<Option<ParsedPage>> {
     let mut raw_hdr = [0u8; PAGE_HEADER_LEN];
     let n = read_up_to(file, &mut raw_hdr)?;
-    if n == 0 {
+    if n == 0 || (allow_truncated_eof && n < PAGE_HEADER_LEN) {
         return Ok(None);
     }
     if n < PAGE_HEADER_LEN {
@@ -45,12 +53,20 @@ pub(crate) fn read_page_at_cursor(file: &mut File) -> Fallible<Option<ParsedPage
     }
     let mut segments = vec![0u8; seg_count];
     if read_up_to(file, &mut segments)? < seg_count {
-        return Err(failures::invalid("truncated ogg segment table"));
+        return if allow_truncated_eof {
+            Ok(None)
+        } else {
+            Err(failures::invalid("truncated ogg segment table"))
+        };
     }
     let payload_len: usize = segments.iter().map(|&s| usize::from(s)).sum();
     let mut payload = vec![0u8; payload_len];
     if read_up_to(file, &mut payload)? < payload_len {
-        return Err(failures::invalid("truncated ogg page payload"));
+        return if allow_truncated_eof {
+            Ok(None)
+        } else {
+            Err(failures::invalid("truncated ogg page payload"))
+        };
     }
     if ogg_crc32_page(&raw_hdr, &segments, &payload) != expected_crc {
         return Err(failures::invalid("ogg page CRC mismatch"));
@@ -64,7 +80,10 @@ pub(crate) fn read_page_at_cursor(file: &mut File) -> Fallible<Option<ParsedPage
     }))
 }
 
-/// Reverse-scan up to 64 KiB from EOF for the final valid granule position of `serial`.
+/// Reverse-scan up to 64 KiB from EOF for the final valid EOS granule of `serial`.
+///
+/// Returns `Ok(None)` if the stream is truncated (no EOS flag or trailing bytes past
+/// the last verified page), so callers fall back to chunked framing.
 pub(crate) fn find_last_granule(
     file: &mut File,
     serial: u32,
@@ -87,10 +106,16 @@ pub(crate) fn find_last_granule(
         if crc_attempts >= MAX_CRC_ATTEMPTS_PER_WINDOW {
             break;
         }
-        if let Some((granule, _, _)) =
+        if let Some((granule, total_len, _, header_type)) =
             parse_verified_page_in_slice(slice, pos, serial, &mut crc_attempts)
         {
-            return Ok(u64::try_from(granule).ok());
+            let page_end = start
+                .saturating_add(u64::try_from(pos).unwrap_or(0))
+                .saturating_add(total_len);
+            if (header_type & HEADER_TYPE_EOS) != 0 && page_end == file_len {
+                return Ok(u64::try_from(granule).ok());
+            }
+            return Ok(None);
         }
         if pos == 0 {
             break;
@@ -158,7 +183,7 @@ fn find_page_from(
     let mut pos = 0usize;
     let mut crc_attempts = 0u32;
     while pos + PAGE_HEADER_LEN <= slice.len() && crc_attempts < MAX_CRC_ATTEMPTS_PER_WINDOW {
-        if let Some((granule, total_len, ends_packet)) =
+        if let Some((granule, total_len, ends_packet, _)) =
             parse_verified_page_in_slice(slice, pos, serial, &mut crc_attempts)
         {
             let page_off = start.saturating_add(u64::try_from(pos).unwrap_or(0));
@@ -177,11 +202,12 @@ fn parse_verified_page_in_slice(
     pos: usize,
     target_serial: u32,
     crc_attempts: &mut u32,
-) -> Option<(i64, u64, bool)> {
+) -> Option<(i64, u64, bool, u8)> {
     let hdr = slice.get(pos..pos + PAGE_HEADER_LEN)?;
     if hdr.get(..4) != Some(CAPTURE_PATTERN.as_slice()) || hdr.get(4) != Some(&0) {
         return None;
     }
+    let header_type = *hdr.get(5)?;
     let serial = u32::from_le_bytes(read_array_4(hdr, 14));
     if serial != target_serial {
         return None;
@@ -209,7 +235,12 @@ fn parse_verified_page_in_slice(
         return None;
     }
     let ends_packet = segs.last().is_some_and(|&s| s < 255);
-    Some((granule, u64::try_from(total).ok()?, ends_packet))
+    Some((
+        granule,
+        u64::try_from(total).ok()?,
+        ends_packet,
+        header_type,
+    ))
 }
 
 fn read_array_4(slice: &[u8], off: usize) -> [u8; 4] {
@@ -256,142 +287,4 @@ pub(crate) fn is_ogg_opus(file: &mut File) -> Fallible<bool> {
     let seg_count = usize::from(buf.get(26).copied().unwrap_or(0));
     let pkt_start = PAGE_HEADER_LEN.saturating_add(seg_count);
     Ok(buf.get(pkt_start..pkt_start + 8) == Some(b"OpusHead".as_slice()))
-}
-
-const MAX_OPUS_TAGS_PAGES: usize = 64;
-const MAX_OPUS_TAGS_BYTES: usize = 1024 * 1024;
-const HEADER_TYPE_BOS: u8 = 0x02;
-const VORBIS_LAYOUTS: [(u8, u8, &[u8]); 8] = [
-    (1, 0, &[0]),
-    (1, 1, &[0, 1]),
-    (2, 1, &[0, 2, 1]),
-    (2, 2, &[0, 1, 2, 3]),
-    (3, 2, &[0, 4, 1, 2, 3]),
-    (4, 2, &[0, 4, 1, 2, 3, 5]),
-    (4, 3, &[0, 4, 1, 2, 3, 5, 6]),
-    (5, 3, &[0, 6, 1, 2, 3, 4, 5, 7]),
-];
-
-/// Validated `OpusHead` fields parsed without allocating `OpusTags` comments.
-pub(crate) struct ParsedOpusHead {
-    pub(crate) channels: u8,
-    pub(crate) pre_skip: u16,
-    pub(crate) output_gain_q8: i16,
-    pub(crate) mapping_family: u8,
-}
-
-/// Parse `OpusHead` (page 0) and skip bounded `OpusTags` pages without
-/// materializing tag strings. Leaves `file` positioned at `audio_start`.
-pub(crate) fn read_opus_headers(file: &mut File) -> Fallible<(ParsedOpusHead, u32, u64)> {
-    file.seek(SeekFrom::Start(0)).map_err(failures::io)?;
-    let p0 = read_page_at_cursor(file)?.ok_or_else(|| failures::invalid("empty ogg opus file"))?;
-    if (p0.header_type & HEADER_TYPE_BOS) == 0 {
-        return Err(failures::invalid("ogg opus page 0 missing BOS flag"));
-    }
-    if p0.segments.last().copied().unwrap_or(255) == 255 || p0.payload.len() > 1024 {
-        return Err(failures::invalid("invalid ogg opus head page"));
-    }
-    let head = parse_opus_head(&p0.payload)?;
-    let serial = p0.serial;
-
-    let mut total_tags_bytes = 0usize;
-    let mut saw_magic = false;
-    for _ in 0..MAX_OPUS_TAGS_PAGES {
-        let page = read_page_at_cursor(file)?
-            .ok_or_else(|| failures::invalid("truncated ogg opus tags header"))?;
-        if page.serial != serial {
-            return Err(failures::invalid("ogg opus tags serial mismatch"));
-        }
-        if !saw_magic {
-            if page.payload.get(..8) != Some(b"OpusTags".as_slice()) {
-                return Err(failures::invalid("missing OpusTags header packet"));
-            }
-            saw_magic = true;
-        }
-        total_tags_bytes = total_tags_bytes.saturating_add(page.payload.len());
-        if total_tags_bytes > MAX_OPUS_TAGS_BYTES {
-            return Err(failures::invalid("OpusTags header exceeds 1 MiB cap"));
-        }
-        if page.segments.last().is_some_and(|&s| s < 255) {
-            let audio_start = file.stream_position().map_err(failures::io)?;
-            return Ok((head, serial, audio_start));
-        }
-    }
-    Err(failures::invalid("OpusTags spans too many Ogg pages"))
-}
-
-fn parse_opus_head(pkt: &[u8]) -> Fallible<ParsedOpusHead> {
-    if pkt.len() < 19 || pkt.get(..8) != Some(b"OpusHead".as_slice()) {
-        return Err(failures::invalid("missing OpusHead magic"));
-    }
-    let version = pkt.get(8).copied().unwrap_or(0);
-    if (version & 0xF0) != 0 {
-        return Err(failures::unsupported("unsupported OpusHead version"));
-    }
-    let channels = pkt.get(9).copied().unwrap_or(0);
-    crate::dsp::validate_audio_params(48_000, channels)?;
-    let pre_skip = u16::from_le_bytes(
-        pkt.get(10..12)
-            .and_then(|s| s.first_chunk::<2>())
-            .copied()
-            .unwrap_or([0; 2]),
-    );
-    let output_gain_q8 = i16::from_le_bytes(
-        pkt.get(16..18)
-            .and_then(|s| s.first_chunk::<2>())
-            .copied()
-            .unwrap_or([0; 2]),
-    );
-    let mapping_family = pkt.get(18).copied().unwrap_or(255);
-    match mapping_family {
-        0 => {
-            if channels > 2 || pkt.len() != 19 {
-                return Err(failures::invalid("invalid family-0 OpusHead layout"));
-            }
-        }
-        1 => {
-            let need = 21 + usize::from(channels);
-            if pkt.len() != need {
-                return Err(failures::invalid("invalid family-1 OpusHead length"));
-            }
-            let stream_count = pkt.get(19).copied().unwrap_or(0);
-            let coupled_count = pkt.get(20).copied().unwrap_or(0);
-            let mapping = pkt.get(21..need).unwrap_or(&[]);
-            let expected = VORBIS_LAYOUTS
-                .get(usize::from(channels.saturating_sub(1)))
-                .ok_or_else(|| failures::unsupported("unsupported surround channel count"))?;
-            if (stream_count, coupled_count, mapping) != *expected {
-                return Err(failures::unsupported(
-                    "unsupported custom Opus channel mapping",
-                ));
-            }
-        }
-        _ => {
-            return Err(failures::unsupported(format!(
-                "unsupported opus channel mapping family {mapping_family}"
-            )));
-        }
-    }
-    Ok(ParsedOpusHead {
-        channels,
-        pre_skip,
-        output_gain_q8,
-        mapping_family,
-    })
-}
-
-/// Convert Vorbis/Ogg Opus family-1 channel order into SMPTE order for BS.775 downmix.
-pub(crate) fn vorbis_to_smpte(input: &[f32], ch: usize, out: &mut Vec<f32>) {
-    out.reserve(input.len());
-    for frame in input.chunks_exact(ch) {
-        let g = |i: usize| frame.get(i).copied().unwrap_or(0.0);
-        match ch {
-            3 => out.extend_from_slice(&[g(0), g(2), g(1)]),
-            5 => out.extend_from_slice(&[g(0), g(2), g(1), g(3), g(4)]),
-            6 => out.extend_from_slice(&[g(0), g(2), g(1), g(5), g(3), g(4)]),
-            7 => out.extend_from_slice(&[g(0), g(2), g(1), g(6), g(5), g(3), g(4)]),
-            8 => out.extend_from_slice(&[g(0), g(2), g(1), g(7), g(3), g(4), g(5), g(6)]),
-            _ => out.extend_from_slice(frame),
-        }
-    }
 }

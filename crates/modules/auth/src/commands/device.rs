@@ -7,6 +7,7 @@
 use crate::commands::profile::{self, Edit};
 use crate::commands::{argument, lookup};
 use crate::config::{MAX_EXPIRY_DAYS, shared_db};
+use crate::failures::AuthFailure;
 use crate::log_events::{
     DEVICE_ISSUED, DEVICE_REISSUED, DEVICE_REVOKED, DEVICE_UPDATED, INVALID_ARGUMENT,
 };
@@ -16,6 +17,12 @@ use timbre_kernel::directory::StreamProfile;
 use timbre_kernel::page::Window;
 use timbre_kernel::signals::{DeviceIssued, DeviceRevoked};
 use timbre_kernel::{BoxFuture, Ctx, Fallible, clock, log};
+
+/// Maximum number of devices allowed per user account.
+///
+/// Keeps per-user credential verification bounded across both direct API-key
+/// management and legacy password/MD5 verification windows.
+pub(crate) const MAX_USER_DEVICES: i64 = 64;
 
 pub(crate) fn issue(ctx: Ctx, args: Vec<String>) -> BoxFuture<Fallible> {
     Box::pin(async move {
@@ -53,6 +60,9 @@ fn issued(ctx: &Ctx, args: &[String]) -> Fallible {
     let shared = shared_db(ctx)?;
     shared.get(ctx)?.write(|sql| {
         let owner = lookup(ctx, user.as_str(), store::require_user(sql, &user))?;
+        if devices::count_for_user(sql, owner.id)? >= MAX_USER_DEVICES {
+            return Err(AuthFailure::DeviceLimitReached.boxed());
+        }
         devices::insert(
             sql,
             devices::NewDevice {

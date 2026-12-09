@@ -193,3 +193,69 @@ max_direct_per_user = 4
     assert_eq!(exact_opus.actual_start, Duration::ZERO);
     assert!(exact_opus.content_length.is_some());
 }
+
+#[test]
+fn truncated_source_with_estimate_content_length_falls_back_to_chunked_without_aborting() {
+    let h = support::Harness::new("truncated_chunked", "", true);
+    // 6 s of 48 kHz stereo 16-bit PCM inside a WAV header that falsely claims 60 s.
+    let actual_frames = 48_000usize * 6;
+    let actual_data_bytes = actual_frames * 4;
+    let declared_data_bytes: u32 = 48_000 * 60 * 4;
+    let mut wav = Vec::with_capacity(44 + actual_data_bytes);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36u32 + declared_data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&48_000u32.to_le_bytes());
+    wav.extend_from_slice(&(48_000u32 * 4).to_le_bytes());
+    wav.extend_from_slice(&4u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&declared_data_bytes.to_le_bytes());
+    for i in 0..actual_frames {
+        // 440 Hz triangle-ish wave in pure integer arithmetic (zero lossy casts).
+        let pos = i16::try_from((i % 109) * 300).unwrap() - 16_000;
+        wav.extend_from_slice(&pos.to_le_bytes());
+        wav.extend_from_slice(&pos.to_le_bytes());
+    }
+    h.add_raw_file(
+        "trunc",
+        &wav,
+        "wav",
+        "pcm",
+        (Some(1536), Some(48_000), Some(2)),
+    );
+
+    let ctx = h.ctx_as("alice");
+    let media = h.media();
+    let req = TranscodeRequest {
+        track_id: "trunc".to_owned(),
+        codec: TargetCodec::Opus,
+        bitrate_kbps: Some(128),
+        max_sample_rate: None,
+        max_channels: None,
+        time_offset: Duration::ZERO,
+        estimate_content_length: true,
+        head_only: false,
+        client: Some("trunc-test".to_owned()),
+    };
+    let mut head_req = req.clone();
+    head_req.head_only = true;
+    let head = block_on(media.transcode(&ctx, head_req)).unwrap();
+    let head_resp = serve_transcoded(head, true);
+    assert_eq!(head_resp.status, 200);
+    assert_eq!(head_resp.header("content-length"), None);
+
+    let transcoded = block_on(media.transcode(&ctx, req)).unwrap();
+    assert_eq!(transcoded.content_length, None);
+    let resp = serve_transcoded(transcoded, false);
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.header("content-length"), None);
+    let Body::Stream(mut stream) = resp.body else {
+        panic!("expected chunked stream body");
+    };
+    let bytes = support::drain_all(&mut stream).unwrap();
+    assert!(bytes.len() > 64_000 && bytes.len() < 160_000);
+}

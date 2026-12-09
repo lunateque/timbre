@@ -16,6 +16,8 @@ pub const EXISTS: FailureCode = FailureCode::new("auth.exists");
 pub const UNKNOWN_PERMISSION: FailureCode = FailureCode::new("auth.unknown_permission");
 /// The host installed neither configuration nor a database.
 pub const NOT_CONFIGURED: FailureCode = FailureCode::new("auth.not_configured");
+/// A user already holds the maximum number of devices allowed per account.
+pub const DEVICE_LIMIT_REACHED: FailureCode = FailureCode::new("auth.device_limit_reached");
 
 /// The failures of this module.
 #[derive(Debug)]
@@ -40,6 +42,8 @@ pub enum AuthFailure {
     UnknownPermission(String),
     /// The host did not install the resources this module needs.
     NotConfigured,
+    /// Issuing another device would exceed the per-user device quota.
+    DeviceLimitReached,
 }
 
 impl AuthFailure {
@@ -60,6 +64,7 @@ impl Failure for AuthFailure {
             Self::Exists(_) => EXISTS,
             Self::UnknownPermission(_) => UNKNOWN_PERMISSION,
             Self::NotConfigured => NOT_CONFIGURED,
+            Self::DeviceLimitReached => DEVICE_LIMIT_REACHED,
         }
     }
 
@@ -67,7 +72,7 @@ impl Failure for AuthFailure {
         match self {
             Self::NotFound { .. } => 404,
             Self::Forbidden => 403,
-            Self::Exists(_) => 409,
+            Self::Exists(_) | Self::DeviceLimitReached => 409,
             Self::NotConfigured => 503,
             Self::StoredUserInvalid(_) => 500,
             _ => 400,
@@ -84,6 +89,9 @@ impl Failure for AuthFailure {
             Self::Exists(_) => "The user already exists.",
             Self::UnknownPermission(_) => "No registered module declares that permission.",
             Self::NotConfigured => "The server is not configured for users.",
+            Self::DeviceLimitReached => {
+                "This user has reached the maximum number of devices (64); revoke an existing device first."
+            }
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Cryptographic provider selection and post-quantum cipher/group ordering
-//! implementing ADR 0002 Option A (`graviola` on AVX2/ARMv8-CE + `aws-lc-rs`
-//! fallback, `X25519MLKEM768` first, 256-bit suites prioritized).
+//! (`graviola` on AVX2/ARMv8-CE with automatic `aws-lc-rs` fallback,
+//! `X25519MLKEM768` first, 256-bit suites prioritized).
 
 use crate::config::{PqKxPolicy, TlsMinVersion, TlsProviderChoice};
 use crate::failures::TlsFailure;
@@ -84,8 +84,8 @@ pub const fn is_pq_group(group: NamedGroup) -> bool {
     )
 }
 
-/// Select and configure the TLS crypto provider according to ADR 0002 Option A
-/// and log `tls.provider_selected`.
+/// Select and configure the TLS crypto provider (`graviola` on AVX2/ARMv8-CE
+/// with `aws-lc-rs` fallback) and log `tls.provider_selected`.
 ///
 /// # Errors
 /// Returns `tls.invalid_config` or `tls.provider_unavailable` if the requested

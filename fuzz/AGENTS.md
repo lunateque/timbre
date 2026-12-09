@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The fuzzing harness: `cargo-fuzz` (libFuzzer, ADR 0003) targets over the
+The fuzzing harness: `cargo-fuzz` (libFuzzer) targets over the
 real outside-facing parsers - request-target normalization, query and form
 decoding, header pair conversion, path parameter extraction, `X-Forwarded-For`
 resolution, `UserName::normalize`, the `[http]` config section, audio tags,

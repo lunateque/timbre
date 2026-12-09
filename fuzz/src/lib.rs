@@ -2,10 +2,10 @@
 //!
 //! Every exercise function drives the shipped parser through the crate's
 //! `fuzzing` seam - no copies, so a parser change cannot silently leave the
-//! fuzzing behind - and keeps every invariant assertion the benchmark of
-//! ADR 0003 (`.internal/bench/fuzz`) used: round trips that must return the
-//! input's pairs unchanged, and differential checks that re-derive the
-//! answer from the documented contract and compare.
+//! fuzzing behind - and asserts contract invariants rather than mere
+//! crash-freedom: round trips that must return the input's pairs unchanged,
+//! and differential checks that re-derive the answer from the documented
+//! contract and compare.
 //!
 //! The `nightly` binaries in `fuzz_targets/` are thin `fuzz_target!` shells
 //! around these functions; `tests/corpus.rs` replays the same functions over

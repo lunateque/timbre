@@ -11,8 +11,8 @@ use timbre_kernel::Fallible;
 
 use crate::failures;
 pub(crate) use crate::ogg_seek::is_ogg_opus;
-use crate::ogg_seek::{ParsedOpusHead, read_page_at_cursor, vorbis_to_smpte};
-use crate::opus_probe::{OPUS_RATE_U32, plan_opus_seek};
+use crate::ogg_seek::read_page_at_cursor;
+use crate::opus_probe::{OPUS_RATE_U32, ParsedOpusHead, plan_opus_seek};
 
 const OPUS_RATE_I32: i32 = 48_000;
 const MAX_CONSECUTIVE_ERRORS: u32 = 64;
@@ -230,7 +230,7 @@ impl OpusFileDecoder {
             if self.saw_eos {
                 return Ok(None);
             }
-            let Some(page) = read_page_at_cursor(&mut self.file)? else {
+            let Some(page) = read_page_at_cursor(&mut self.file, true)? else {
                 self.saw_eos = true;
                 return Ok(None);
             };
@@ -317,5 +317,21 @@ impl OpusFileDecoder {
             last.is_last_on_eos = true;
         }
         Ok(())
+    }
+}
+
+/// Convert Vorbis/Ogg Opus family-1 channel order into SMPTE order for BS.775 downmix.
+fn vorbis_to_smpte(input: &[f32], ch: usize, out: &mut Vec<f32>) {
+    out.reserve(input.len());
+    for frame in input.chunks_exact(ch) {
+        let g = |i: usize| frame.get(i).copied().unwrap_or(0.0);
+        match ch {
+            3 => out.extend_from_slice(&[g(0), g(2), g(1)]),
+            5 => out.extend_from_slice(&[g(0), g(2), g(1), g(3), g(4)]),
+            6 => out.extend_from_slice(&[g(0), g(2), g(1), g(5), g(3), g(4)]),
+            7 => out.extend_from_slice(&[g(0), g(2), g(1), g(6), g(5), g(3), g(4)]),
+            8 => out.extend_from_slice(&[g(0), g(2), g(1), g(7), g(3), g(4), g(5), g(6)]),
+            _ => out.extend_from_slice(frame),
+        }
     }
 }
