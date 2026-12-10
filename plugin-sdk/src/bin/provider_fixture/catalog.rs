@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use timbre_provider_sdk::PluginError;
 
 pub(crate) const FIXTURE_TRACK_SIZE: u64 = 655_360;
@@ -110,6 +111,15 @@ fn media_base() -> String {
         .to_owned()
 }
 
+fn one_hour_from_now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+        .saturating_add(3_600_000)
+}
+
 pub(crate) fn locate_track(params: &Value) -> Result<Value, PluginError> {
     let raw = param_str(params, &["native", "id"])
         .ok_or_else(|| PluginError::invalid_request("missing track native id"))?;
@@ -181,7 +191,7 @@ fn locate_direct(native: &str, variant_pin: Option<&str>, seq: u64) -> Result<Va
                     "codec": "mp3",
                     "bitrate_kbps": 128,
                     "duration_ms": 120_000,
-                    "expires_at_ms": 4_102_444_800_000_u64
+                    "expires_at_ms": one_hour_from_now_ms()
                 }
             }))
         }
@@ -204,7 +214,7 @@ fn locate_direct(native: &str, variant_pin: Option<&str>, seq: u64) -> Result<Va
                     "bitrate_kbps": 128,
                     "duration_ms": 10_000,
                     "seekable": true,
-                    "expires_at_ms": 4_102_444_800_000_u64
+                    "expires_at_ms": one_hour_from_now_ms()
                 }
             }))
         }

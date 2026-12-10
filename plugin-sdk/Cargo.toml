@@ -14,6 +14,10 @@ description = "Child-process SDK for out-of-process timbre-provider-v1 music pro
 name = "provider-fixture"
 path = "src/bin/provider_fixture/main.rs"
 
+[[bin]]
+name = "timbre-plugin-conformance"
+path = "src/bin/timbre_plugin_conformance/main.rs"
+
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
