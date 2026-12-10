@@ -313,6 +313,18 @@ impl FixtureProvider {
             "account": account, "generation": next_gen, "refreshed": true
         })))
     }
+    fn handle_art_url(params: &Value) -> Result<ResponseOutcome, PluginError> {
+        let art_key = param_str(params, &["art_key"])
+            .filter(|k| !k.is_empty())
+            .ok_or_else(|| PluginError::invalid_request("missing art_key"))?;
+        let base = std::env::var("TIMBRE_FIXTURE_ART_BASE")
+            .unwrap_or_else(|_| "https://cdn.fixture.invalid".to_owned());
+        let trimmed = base.trim_end_matches('/');
+        Ok(ResponseOutcome::json(json!({
+            "url": format!("{trimmed}/{art_key}.png"),
+            "expires_at_ms": 4_102_444_800_000_u64
+        })))
+    }
 }
 
 impl ProviderHandler for FixtureProvider {
@@ -348,6 +360,7 @@ impl ProviderHandler for FixtureProvider {
             "account.begin_link" => Ok(Self::handle_begin_link(&req.params)),
             "account.complete_link" => Self::handle_complete_link(&req.params),
             "account.refresh" => Self::handle_refresh(ctx, &req),
+            "art.url" => Self::handle_art_url(&req.params),
             other => Err(PluginError::invalid_request(format!("unknown op {other}"))),
         }
     }

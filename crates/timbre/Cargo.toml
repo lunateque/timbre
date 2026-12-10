@@ -25,6 +25,7 @@ timbre-folders = { workspace = true, optional = true }
 timbre-hello = { workspace = true, optional = true }
 timbre-library = { workspace = true, optional = true }
 timbre-playlists = { workspace = true, optional = true }
+timbre-providers = { workspace = true, optional = true }
 timbre-stream = { workspace = true, optional = true }
 timbre-subsonic = { workspace = true, optional = true }
 timbre-subsonic_legacy = { workspace = true, optional = true }
@@ -35,7 +36,7 @@ timbre-edge-crypto.workspace = true
 timbre-edge-subsonic.workspace = true
 
 [features]
-default = ["activity", "api", "audit", "auth", "auth_guard", "folders", "hello", "library", "playlists", "stream", "subsonic", "subsonic_legacy"]
+default = ["activity", "api", "audit", "auth", "auth_guard", "folders", "hello", "library", "playlists", "providers", "stream", "subsonic", "subsonic_legacy"]
 activity = ["dep:timbre-activity"]
 api = ["dep:timbre-api"]
 audit = ["dep:timbre-audit"]
@@ -45,6 +46,7 @@ folders = ["dep:timbre-folders"]
 hello = ["dep:timbre-hello"]
 library = ["dep:timbre-library"]
 playlists = ["dep:timbre-playlists"]
+providers = ["dep:timbre-providers"]
 stream = ["dep:timbre-stream"]
 subsonic = ["dep:timbre-subsonic"]
 subsonic_legacy = ["dep:timbre-subsonic_legacy"]

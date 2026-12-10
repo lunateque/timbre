@@ -11,6 +11,8 @@ pub mod frame;
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing;
 pub mod log_events;
+pub mod ops;
+mod ops_parse;
 pub mod protocol;
 pub mod rpc;
 pub mod stderr;
@@ -27,6 +29,10 @@ pub use frame::{
     FLAG_END, Frame, FrameHeader, FrameType, HEADER_LEN, HELLO_MAGIC, MAX_CONTROL_FRAME,
     MAX_DATA_FRAME, PROTOCOL_VERSION, decode_frame, decode_header, encode_frame, read_frame,
     write_frame,
+};
+pub use ops::{PluginCollectionPage, PluginSearchOutcome};
+pub use ops_parse::{
+    ArtUrlResolved, CompletedLink, LocateOutcome, LocateProxied, LocateTimed, TimedOpenHeader,
 };
 pub use protocol::{
     CredentialsUpdate, GoAwayPayload, HostHello, PluginCapability, PluginHello, WireAuthKind,

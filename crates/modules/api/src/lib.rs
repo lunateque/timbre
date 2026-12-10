@@ -11,6 +11,7 @@ mod folders;
 pub mod log_events;
 mod playlists;
 mod profile;
+mod providers;
 mod stream;
 mod support;
 mod sync;
@@ -162,6 +163,38 @@ const AUTHED_ROUTES: &[(Method, &str, RouteHandler)] = &[
     (Method::Get, "/api/v1/playlists/{id}", playlists::get),
     (Method::Patch, "/api/v1/playlists/{id}", playlists::update),
     (Method::Delete, "/api/v1/playlists/{id}", playlists::delete),
+    // External music providers.
+    (Method::Get, "/api/v1/providers", providers::list),
+    (
+        Method::Post,
+        "/api/v1/providers/{provider}/link",
+        providers::begin_link,
+    ),
+    (
+        Method::Post,
+        "/api/v1/providers/{provider}/link/complete",
+        providers::complete_link,
+    ),
+    (
+        Method::Delete,
+        "/api/v1/providers/{provider}",
+        providers::unlink,
+    ),
+    (
+        Method::Get,
+        "/api/v1/providers/{provider}/search",
+        providers::search,
+    ),
+    (
+        Method::Get,
+        "/api/v1/providers/{provider}/collections",
+        providers::collections,
+    ),
+    (
+        Method::Get,
+        "/api/v1/providers/{provider}/collections/{id}/items",
+        providers::collection_items,
+    ),
 ];
 
 /// Register `/api/v1` routes, the `api.listen` permission, `[api]` config

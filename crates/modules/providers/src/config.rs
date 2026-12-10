@@ -1,0 +1,185 @@
+//! Configuration for the `[providers]` section and test fetch-policy hooks.
+
+use crate::failures::ProvidersFailure;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use timbre_edge_config::{Config, ServerSection, serde};
+use timbre_edge_fetch::FetchPolicy;
+use timbre_edge_plugin::Sha256Pin;
+use timbre_edge_sqlite::SharedDatabase;
+use timbre_kernel::entity::ProviderId;
+use timbre_kernel::{Ctx, Fallible};
+
+/// Default key file name inside `[server].data_dir`.
+pub(crate) const DEFAULT_KEY_FILENAME: &str = "providers.key";
+/// Default disk cache cap for remote artwork (512 MiB).
+const DEFAULT_ART_CACHE_MB: u64 = 512;
+/// Default in-memory per-user snapshot cache byte cap (64 MiB).
+const DEFAULT_SNAPSHOT_CACHE_MB: usize = 64;
+/// Default in-memory per-user snapshot cache entry cap.
+const DEFAULT_SNAPSHOT_CACHE_ENTRIES: usize = 50_000;
+/// Default concurrent remote audio streams per `(user, provider)`.
+const DEFAULT_MAX_STREAMS_PER_USER: usize = 4;
+
+/// Test-only kernel resource overriding the outbound [`FetchPolicy`] used by
+/// [`RemoteArtwork`](timbre_kernel::providers::RemoteArtwork) (for example to
+/// permit a local loopback HTTP fixture server without adding a production
+/// config footgun).
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct ArtFetchPolicyOverride(pub FetchPolicy);
+
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(crate = "timbre_edge_config::serde", default, deny_unknown_fields)]
+struct RawSection {
+    key_file: Option<String>,
+    art_cache_mb: Option<u64>,
+    snapshot_cache_mb: Option<usize>,
+    snapshot_cache_entries: Option<usize>,
+    max_streams_per_user: Option<usize>,
+    plugins: BTreeMap<String, RawPluginSection>,
+}
+
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(crate = "timbre_edge_config::serde", default, deny_unknown_fields)]
+struct RawPluginSection {
+    binary: String,
+    sha256: String,
+    args: Vec<String>,
+    env: BTreeMap<String, String>,
+    allowed_hosts: Vec<String>,
+    requires_account: Option<bool>,
+}
+
+/// Validated configuration for one external provider plugin.
+#[derive(Clone, Debug)]
+pub(crate) struct PluginEntry {
+    pub(crate) id: ProviderId,
+    pub(crate) binary: PathBuf,
+    pub(crate) sha256: String,
+    pub(crate) args: Vec<String>,
+    pub(crate) env: Vec<(String, String)>,
+    pub(crate) allowed_hosts: Vec<String>,
+    pub(crate) requires_account: bool,
+}
+
+/// Resolved runtime settings for the `providers` module.
+#[derive(Clone, Debug)]
+pub(crate) struct Settings {
+    pub(crate) key_file: PathBuf,
+    pub(crate) art_cache_dir: PathBuf,
+    pub(crate) art_cache_bytes: u64,
+    pub(crate) snapshot_cache_bytes: usize,
+    pub(crate) snapshot_cache_entries: usize,
+    pub(crate) max_streams_per_user: usize,
+    pub(crate) plugins: Vec<PluginEntry>,
+}
+
+impl Settings {
+    /// Load and validate `[providers]` from `ctx`.
+    ///
+    /// # Errors
+    /// Returns `providers.invalid_config` if any configured provider id,
+    /// binary path, SHA-256 pin, or cache limit is invalid.
+    pub(crate) fn load(ctx: &Ctx) -> Fallible<Self> {
+        let Some(config) = ctx.resource::<Config>() else {
+            let base = default_data_dir(ctx);
+            return Ok(Self {
+                key_file: base.join(DEFAULT_KEY_FILENAME),
+                art_cache_dir: base.join("remote_art"),
+                art_cache_bytes: DEFAULT_ART_CACHE_MB.saturating_mul(1024 * 1024),
+                snapshot_cache_bytes: DEFAULT_SNAPSHOT_CACHE_MB.saturating_mul(1024 * 1024),
+                snapshot_cache_entries: DEFAULT_SNAPSHOT_CACHE_ENTRIES,
+                max_streams_per_user: DEFAULT_MAX_STREAMS_PER_USER,
+                plugins: Vec::new(),
+            });
+        };
+
+        let raw: RawSection = config.section("providers")?;
+        let server: ServerSection = config.section("server")?;
+        let base = PathBuf::from(&server.data_dir);
+
+        let key_file = if let Some(path) = raw.key_file {
+            if path.trim().is_empty() {
+                return Err(ProvidersFailure::InvalidConfig(
+                    "[providers].key_file must not be empty".to_owned(),
+                )
+                .boxed());
+            }
+            PathBuf::from(path)
+        } else {
+            base.join(DEFAULT_KEY_FILENAME)
+        };
+
+        let art_cache_mb = raw.art_cache_mb.unwrap_or(DEFAULT_ART_CACHE_MB);
+        let snapshot_cache_mb = raw.snapshot_cache_mb.unwrap_or(DEFAULT_SNAPSHOT_CACHE_MB);
+        let snapshot_cache_entries = raw
+            .snapshot_cache_entries
+            .unwrap_or(DEFAULT_SNAPSHOT_CACHE_ENTRIES);
+        let max_streams_per_user = raw
+            .max_streams_per_user
+            .unwrap_or(DEFAULT_MAX_STREAMS_PER_USER);
+
+        if snapshot_cache_entries == 0 || max_streams_per_user == 0 {
+            return Err(ProvidersFailure::InvalidConfig(
+                "[providers] cache and stream limits must be positive".to_owned(),
+            )
+            .boxed());
+        }
+
+        let mut plugins = Vec::with_capacity(raw.plugins.len());
+        for (raw_id, entry) in raw.plugins {
+            let id = ProviderId::parse(&raw_id).map_err(|_| {
+                ProvidersFailure::InvalidConfig(format!("invalid provider id `{raw_id}`")).boxed()
+            })?;
+            if entry.binary.trim().is_empty() {
+                return Err(ProvidersFailure::InvalidConfig(format!(
+                    "provider `{raw_id}` requires a non-empty binary path"
+                ))
+                .boxed());
+            }
+            Sha256Pin::parse_hex(&entry.sha256).map_err(|_| {
+                ProvidersFailure::InvalidConfig(format!(
+                    "provider `{raw_id}` requires a valid 64-hex sha256 pin"
+                ))
+                .boxed()
+            })?;
+            plugins.push(PluginEntry {
+                id,
+                binary: PathBuf::from(entry.binary),
+                sha256: entry.sha256,
+                args: entry.args,
+                env: entry.env.into_iter().collect(),
+                allowed_hosts: entry.allowed_hosts,
+                requires_account: entry.requires_account.unwrap_or(true),
+            });
+        }
+
+        Ok(Self {
+            key_file,
+            art_cache_dir: base.join("remote_art"),
+            art_cache_bytes: art_cache_mb.saturating_mul(1024 * 1024),
+            snapshot_cache_bytes: snapshot_cache_mb.saturating_mul(1024 * 1024),
+            snapshot_cache_entries,
+            max_streams_per_user,
+            plugins,
+        })
+    }
+}
+
+fn default_data_dir(ctx: &Ctx) -> PathBuf {
+    ctx.resource::<SharedDatabase>()
+        .and_then(|shared| {
+            shared
+                .path()
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| PathBuf::from(ServerSection::default().data_dir))
+}
+
+pub(crate) fn shared_db(ctx: &Ctx) -> Fallible<Arc<SharedDatabase>> {
+    SharedDatabase::require(ctx, ProvidersFailure::NotConfigured)
+}

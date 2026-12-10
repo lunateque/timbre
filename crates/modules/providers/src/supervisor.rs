@@ -1,0 +1,266 @@
+//! Process supervisor pool managing configured out-of-process provider plugins.
+
+use crate::config::PluginEntry;
+use crate::failures::ProvidersFailure;
+use crate::log_events;
+use crate::service::ProvidersCore;
+use std::collections::BTreeMap;
+use std::sync::{Arc, PoisonError, RwLock};
+use timbre_edge_plugin::{CredentialsUpdate, PluginClient, PluginConfig, PluginSupervisor};
+use timbre_kernel::entity::ProviderId;
+use timbre_kernel::providers::{ProviderAuthKind, ProviderDescriptor, ProviderHealth};
+use timbre_kernel::{BoxFuture, Ctx, Fallible, log};
+
+struct ProviderSlot {
+    entry: PluginEntry,
+    client: Option<PluginClient>,
+    fallback_health: ProviderHealth,
+}
+
+impl ProviderSlot {
+    fn health(&self) -> ProviderHealth {
+        self.client
+            .as_ref()
+            .map_or(self.fallback_health, PluginClient::health)
+    }
+
+    fn descriptor(&self) -> ProviderDescriptor {
+        if let Some(desc) = self.client.as_ref().and_then(PluginClient::descriptor) {
+            return desc;
+        }
+        ProviderDescriptor {
+            id: self.entry.id.clone(),
+            display_name: self.entry.id.as_str().to_owned(),
+            version: "unknown".to_owned(),
+            auth_kind: if self.entry.requires_account {
+                ProviderAuthKind::TokenPaste
+            } else {
+                ProviderAuthKind::None
+            },
+            deliveries: Vec::new(),
+            supports_search: false,
+            supports_collections: false,
+        }
+    }
+
+    fn allowed_hosts(&self) -> Vec<String> {
+        let mut hosts = self.entry.allowed_hosts.clone();
+        if let Some(hello) = self.client.as_ref().and_then(PluginClient::hello) {
+            for h in hello.fetch_hosts {
+                if !hosts
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(&h))
+                {
+                    hosts.push(h);
+                }
+            }
+        }
+        hosts
+    }
+}
+
+/// Snapshot of one provider's status fields for `account_view` and `status`.
+pub(crate) struct SlotSummary {
+    pub(crate) descriptor: ProviderDescriptor,
+    pub(crate) health: ProviderHealth,
+    pub(crate) requires_account: bool,
+}
+
+/// Registry of all configured external providers and their supervised clients.
+#[derive(Default)]
+pub(crate) struct SupervisorPool {
+    slots: RwLock<BTreeMap<ProviderId, ProviderSlot>>,
+}
+
+impl SupervisorPool {
+    /// Populate static slots from validated `[providers.plugins.*]` settings.
+    pub(crate) fn configure(&self, entries: &[PluginEntry]) {
+        let mut guard = self.slots.write().unwrap_or_else(PoisonError::into_inner);
+        guard.clear();
+        for entry in entries {
+            guard.insert(
+                entry.id.clone(),
+                ProviderSlot {
+                    entry: entry.clone(),
+                    client: None,
+                    fallback_health: ProviderHealth::Starting,
+                },
+            );
+        }
+    }
+
+    /// Spawn and handshake every configured plugin, wiring host-bound
+    /// `CREDENTIALS_UPDATED` callbacks into the vault.
+    pub(crate) async fn start_all(&self, core: &Arc<ProvidersCore>, ctx: &Ctx) {
+        let entries: Vec<PluginEntry> = {
+            let guard = self.slots.read().unwrap_or_else(PoisonError::into_inner);
+            guard.values().map(|slot| slot.entry.clone()).collect()
+        };
+        for entry in entries {
+            let mut cfg = PluginConfig::new(entry.binary.clone(), entry.sha256.clone());
+            cfg.expected_provider_id = Some(entry.id.as_str().to_owned());
+            cfg.args.clone_from(&entry.args);
+            cfg.env.clone_from(&entry.env);
+
+            let core_c = Arc::clone(core);
+            let ctx_c = ctx.clone();
+            let prov_c = entry.id.clone();
+            cfg.credentials_hook = Some(Arc::new(move |update: CredentialsUpdate| {
+                let core_u = Arc::clone(&core_c);
+                let ctx_u = ctx_c.clone();
+                let prov_u = prov_c.clone();
+                Box::pin(async move {
+                    let key_path = core_u.settings()?.key_file.clone();
+                    let work_ctx = ctx_u.clone();
+                    ctx_u
+                        .blocking(move || {
+                            core_u.vault.cas_update_credential(
+                                &work_ctx,
+                                &key_path,
+                                &prov_u,
+                                &update.account,
+                                update.generation,
+                                &update.credential,
+                            )
+                        })
+                        .await?
+                })
+            }));
+
+            match PluginSupervisor::start(ctx.clone(), cfg).await {
+                Ok(client) => {
+                    let mut guard = self.slots.write().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(slot) = guard.get_mut(&entry.id) {
+                        slot.client = Some(client);
+                        slot.fallback_health = ProviderHealth::Ready;
+                    }
+                }
+                Err(err) => {
+                    log!(
+                        ctx,
+                        error,
+                        log_events::PROVIDER_FAILED,
+                        provider = entry.id.as_str(),
+                        code = err.code().as_str(),
+                        reason = err.public_message()
+                    );
+                    let mut guard = self.slots.write().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(slot) = guard.get_mut(&entry.id) {
+                        slot.client = None;
+                        slot.fallback_health = ProviderHealth::Failed;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Gracefully shut down every supervised plugin child process.
+    pub(crate) async fn shutdown_all(&self) {
+        let clients: Vec<PluginClient> = {
+            let mut guard = self.slots.write().unwrap_or_else(PoisonError::into_inner);
+            guard
+                .values_mut()
+                .filter_map(|slot| slot.client.take())
+                .collect()
+        };
+        for client in clients {
+            client.shutdown().await;
+        }
+    }
+
+    /// Look up the active [`PluginClient`] for `provider`.
+    pub(crate) fn client(&self, provider: &ProviderId) -> Fallible<PluginClient> {
+        let guard = self.slots.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(slot) = guard.get(provider) else {
+            return Err(ProvidersFailure::UnknownProvider(provider.as_str().to_owned()).boxed());
+        };
+        if let Some(client) = &slot.client {
+            return Ok(client.clone());
+        }
+        Err(ProvidersFailure::Unavailable(format!(
+            "provider `{}` is {}",
+            provider.as_str(),
+            slot.fallback_health.as_str()
+        ))
+        .boxed())
+    }
+
+    /// Return whether `provider` is configured and requires a linked user account.
+    pub(crate) fn requires_account(&self, provider: &ProviderId) -> Option<bool> {
+        self.slots
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(provider)
+            .map(|slot| slot.entry.requires_account)
+    }
+
+    /// Return the combined configured + plugin-declared outbound host allowlist.
+    pub(crate) fn allowed_hosts(&self, provider: &ProviderId) -> Vec<String> {
+        self.slots
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(provider)
+            .map_or_else(Vec::new, ProviderSlot::allowed_hosts)
+    }
+
+    /// Return synchronous status summaries for all configured providers.
+    pub(crate) fn summaries(&self) -> Vec<SlotSummary> {
+        self.slots
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .map(|slot| SlotSummary {
+                descriptor: slot.descriptor(),
+                health: slot.health(),
+                requires_account: slot.entry.requires_account,
+            })
+            .collect()
+    }
+
+    /// Return one provider's synchronous status summary if configured.
+    pub(crate) fn summary(&self, provider: &ProviderId) -> Option<SlotSummary> {
+        self.slots
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(provider)
+            .map(|slot| SlotSummary {
+                descriptor: slot.descriptor(),
+                health: slot.health(),
+                requires_account: slot.entry.requires_account,
+            })
+    }
+
+    /// Number of configured providers.
+    pub(crate) fn len(&self) -> usize {
+        self.slots
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+}
+
+/// Kernel-managed background job booting accounts + plugin supervisors and
+/// cleanly shutting down child processes on server shutdown.
+pub(crate) fn supervise_job(ctx: Ctx) -> BoxFuture<Fallible> {
+    Box::pin(async move {
+        let holder = crate::state(&ctx)?;
+        let core = holder.core();
+        let settings = core.settings()?;
+
+        let key_path = settings.key_file.clone();
+        let core_boot = Arc::clone(&core);
+        let work_ctx = ctx.clone();
+        let summaries = ctx
+            .blocking(move || core_boot.vault.load_boot_summaries(&work_ctx, &key_path))
+            .await??;
+        core.accounts.replace_all(summaries);
+
+        core.supervisor.start_all(&core, &ctx).await;
+        let configured = u64::try_from(core.supervisor.len()).unwrap_or(u64::MAX);
+        log!(ctx, info, log_events::STARTED, configured = configured);
+
+        ctx.shutdown().await;
+        core.supervisor.shutdown_all().await;
+        Ok(())
+    })
+}

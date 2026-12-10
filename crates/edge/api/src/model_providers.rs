@@ -1,0 +1,260 @@
+//! `/api/v1/providers` wire request/response DTOs and kernel conversions.
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use timbre_kernel::Secret;
+use timbre_kernel::entity::ArtistCreditRef;
+use timbre_kernel::providers::{
+    LinkCompletion, LinkStart, ProviderAuthKind, ProviderItem, ProviderStatus,
+};
+
+/// Response for `GET /api/v1/providers`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProvidersListWire {
+    /// Status of every configured external provider for the calling user.
+    pub providers: Vec<ProviderStatusWire>,
+}
+
+/// Status of one configured external provider.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderStatusWire {
+    /// Lowercase provider identifier (for example `"sc"`, `"sp"`, `"fixture"`).
+    pub id: String,
+    /// Human-readable display name.
+    pub display_name: String,
+    /// Plugin version string.
+    pub version: String,
+    /// Supported account linking mechanism.
+    pub auth_kind: &'static str,
+    /// Audio delivery classes produced by this provider.
+    pub deliveries: Vec<&'static str>,
+    /// Whether catalog search is supported.
+    pub supports_search: bool,
+    /// Whether remote playlist/collection browsing is supported.
+    pub supports_collections: bool,
+    /// Current supervisor health (`"ready"`, `"starting"`, `"degraded"`, `"failed"`).
+    pub health: &'static str,
+    /// Whether the calling user has a linked account in the vault.
+    pub account_linked: bool,
+    /// Non-secret display name of the linked account, when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_display: Option<String>,
+}
+
+/// Optional JSON request body for `POST /api/v1/providers/{provider}/link`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BeginLinkRequest {
+    /// Optional auth flow variant (`"oauth_pkce"`, `"device_code"`, `"token"`).
+    #[serde(default)]
+    pub method: Option<String>,
+}
+
+/// First step returned by `POST /api/v1/providers/{provider}/link`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LinkStartWire {
+    /// Direct the user's browser to `url` with CSRF `state`.
+    OauthUrl {
+        /// Provider authorization URL.
+        url: String,
+        /// Opaque CSRF state echoed back in `complete_link`.
+        state: String,
+    },
+    /// Display `user_code` and `verification_url` to the user.
+    DeviceCode {
+        /// Verification page URL.
+        verification_url: String,
+        /// Short code entered by the user.
+        user_code: String,
+        /// Lifetime in seconds.
+        expires_in_secs: u64,
+        /// Opaque token passed back in `complete_link`.
+        poll_token: String,
+    },
+    /// Prompt the user to paste an API/OAuth token.
+    TokenPrompt {
+        /// Short guidance text.
+        instructions: String,
+    },
+}
+
+/// Secret JSON request body for `POST /api/v1/providers/{provider}/link/complete`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompleteLinkRequest {
+    /// Auth method identifier (`"oauth_pkce"`, `"device_code"`, `"token"`).
+    pub method: String,
+    /// Authorization code, poll token, or pasted token (never printed).
+    pub secret: String,
+    /// Optional CSRF state or PKCE verifier reference.
+    #[serde(default)]
+    pub state: Option<String>,
+}
+
+impl fmt::Debug for CompleteLinkRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompleteLinkRequest")
+            .field("method", &self.method)
+            .field("secret", &timbre_kernel::REDACTED)
+            .field("state", &self.state)
+            .finish()
+    }
+}
+
+impl CompleteLinkRequest {
+    /// Convert into the kernel [`LinkCompletion`] wrapping `secret` in [`Secret`].
+    pub fn into_kernel(self) -> LinkCompletion {
+        LinkCompletion {
+            method: self.method,
+            secret: Secret::new(self.secret),
+            state: self.state,
+        }
+    }
+}
+
+/// Inline artist credit on a remote provider item.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderArtistWire {
+    /// Wire entity identifier for the artist.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+}
+
+/// Wire representation of one ephemeral remote [`ProviderItem`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderItemWire {
+    /// Wire entity reference (`<provider>~<native>`).
+    pub id: String,
+    /// Entity kind (`"track"`, `"album"`, `"artist"`, `"playlist"`).
+    pub kind: &'static str,
+    /// Display title.
+    pub title: String,
+    /// Inline credited artists.
+    pub artists: Vec<ProviderArtistWire>,
+    /// Parent album wire id when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album_ref: Option<String>,
+    /// Parent album title when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album_name: Option<String>,
+    /// Duration in milliseconds when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// ISRC when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub isrc: Option<String>,
+    /// Opaque server-hashed artwork id (`pa~<32-hex>`), when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub art_id: Option<String>,
+    /// Explicit content flag when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explicit: Option<bool>,
+    /// Track number when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_number: Option<u32>,
+    /// Disc number when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disc_number: Option<u32>,
+    /// Release year when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub year: Option<u32>,
+    /// Audio delivery class (`"bytes"`, `"timed"`, `"client_drm"`).
+    pub delivery: &'static str,
+    /// Playable format hints when reported.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub playable_formats: Vec<String>,
+}
+
+/// Response for `GET /api/v1/providers/{provider}/search`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderSearchWire {
+    /// Matching ephemeral items.
+    pub items: Vec<ProviderItemWire>,
+    /// Zero-based offset applied.
+    pub offset: usize,
+    /// Requested page size limit.
+    pub limit: usize,
+    /// Whether more pages remain.
+    pub has_more: bool,
+    /// Next continuation cursor, when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    /// Optional non-fatal degradation notice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub degraded: Option<String>,
+}
+
+/// Convert a kernel [`ProviderStatus`] into its wire representation.
+pub fn provider_status_wire(status: ProviderStatus) -> ProviderStatusWire {
+    let auth_kind = match status.descriptor.auth_kind {
+        ProviderAuthKind::None => "none",
+        ProviderAuthKind::OAuthPkce => "oauth_pkce",
+        ProviderAuthKind::OAuthDeviceCode => "device_code",
+        ProviderAuthKind::TokenPaste => "token_paste",
+        ProviderAuthKind::Cookies => "cookies",
+    };
+    ProviderStatusWire {
+        id: status.descriptor.id.as_str().to_owned(),
+        display_name: status.descriptor.display_name,
+        version: status.descriptor.version,
+        auth_kind,
+        deliveries: status
+            .descriptor
+            .deliveries
+            .into_iter()
+            .map(timbre_kernel::entity::Delivery::as_str)
+            .collect(),
+        supports_search: status.descriptor.supports_search,
+        supports_collections: status.descriptor.supports_collections,
+        health: status.health.as_str(),
+        account_linked: status.account_linked,
+        account_display: status.account_display,
+    }
+}
+
+/// Convert a kernel [`LinkStart`] into its wire representation.
+pub fn link_start_wire(start: LinkStart) -> LinkStartWire {
+    match start {
+        LinkStart::OAuthUrl { url, state } => LinkStartWire::OauthUrl { url, state },
+        LinkStart::DeviceCode {
+            verification_url,
+            user_code,
+            expires_in_secs,
+            poll_token,
+        } => LinkStartWire::DeviceCode {
+            verification_url,
+            user_code,
+            expires_in_secs,
+            poll_token,
+        },
+        LinkStart::TokenPrompt { instructions } => LinkStartWire::TokenPrompt { instructions },
+    }
+}
+
+/// Convert a kernel [`ProviderItem`] into its wire representation.
+pub fn provider_item_wire(item: ProviderItem) -> ProviderItemWire {
+    let s = item.snapshot;
+    ProviderItemWire {
+        id: item.entity_ref.encode_wire(),
+        kind: item.entity_ref.kind.as_str(),
+        title: s.title,
+        artists: s
+            .artists
+            .into_iter()
+            .map(|ArtistCreditRef { id, name }| ProviderArtistWire { id, name })
+            .collect(),
+        album_ref: s.album_ref,
+        album_name: s.album_name,
+        duration_ms: s.duration_ms,
+        isrc: s.isrc,
+        art_id: s.art_id,
+        explicit: s.explicit,
+        track_number: s.track_number,
+        disc_number: s.disc_number,
+        year: s.year,
+        delivery: item.delivery.as_str(),
+        playable_formats: s.playable_formats,
+    }
+}

@@ -381,6 +381,17 @@ pub trait Providers: Port {
     /// to avoid network round-trips on hot paths.
     fn cached_snapshot(&self, user: &UserName, entity_ref: &EntityRef) -> Option<ProviderItem>;
 
+    /// Persist a cached item's `(provider, art_key)` mapping into durable
+    /// `remote_art` storage before `Entities::materialize` commits, ensuring
+    /// `pa~<hash>` survives restarts after a search-cache hit.
+    ///
+    /// # Errors
+    /// Returns a storage failure if persistence fails.
+    fn remember_art(&self, ctx: &Ctx, item: &ProviderItem) -> Fallible {
+        let _ = (ctx, item);
+        Ok(())
+    }
+
     /// Issue a short-lived Apple Music client playback session for an
     /// authenticated device declaring `drm=apple`.
     fn apple_session(&self, ctx: &Ctx, user: &UserName) -> BoxFuture<Fallible<AppleSession>>;

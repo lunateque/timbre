@@ -1,0 +1,137 @@
+//! Failure codes and typed failures for the `providers` module.
+
+use std::fmt;
+use timbre_kernel::{Failure, FailureCode};
+
+/// Module was invoked before configuration or database wiring completed.
+pub const NOT_CONFIGURED: FailureCode = FailureCode::new("providers.not_configured");
+/// Invalid `[providers]` configuration entry.
+pub const INVALID_CONFIG: FailureCode = FailureCode::new("providers.invalid_config");
+/// Requested provider identifier is not configured on this server.
+pub const UNKNOWN_PROVIDER: FailureCode = FailureCode::new("providers.unknown_provider");
+/// Provider plugin is starting, degraded, or failed and cannot serve requests.
+pub const UNAVAILABLE: FailureCode = FailureCode::new("providers.unavailable");
+/// User must link or re-link an account for the requested provider.
+pub const RELINK_REQUIRED: FailureCode = FailureCode::new("providers.relink_required");
+/// Credential vault key is unavailable (for example missing on disk).
+pub const VAULT_UNAVAILABLE: FailureCode = FailureCode::new("providers.vault_unavailable");
+/// Local vault I/O failure.
+pub const VAULT_IO: FailureCode = FailureCode::new("providers.vault_io");
+/// Requested remote item, collection, or artwork was not found.
+pub const NOT_FOUND: FailureCode = FailureCode::new("providers.not_found");
+/// Operation is not supported by this provider or server version.
+pub const NOT_SUPPORTED: FailureCode = FailureCode::new("providers.not_supported");
+/// Per-user concurrent stream limit reached.
+pub const BUSY: FailureCode = FailureCode::new("providers.busy");
+/// Malformed client request parameter or entity reference.
+pub const BAD_REQUEST: FailureCode = FailureCode::new("providers.bad_request");
+/// Remote artwork download or re-encoding failed.
+pub const ART_FETCH_FAILED: FailureCode = FailureCode::new("providers.art_fetch_failed");
+/// Internal failure inside the providers module.
+pub const INTERNAL: FailureCode = FailureCode::new("providers.internal");
+
+/// Typed failures raised by `timbre-providers`.
+#[derive(Debug)]
+pub enum ProvidersFailure {
+    /// Required resource (`SharedDatabase` or module state) is missing.
+    NotConfigured,
+    /// Invalid `[providers]` configuration.
+    InvalidConfig(String),
+    /// Provider id is not configured.
+    UnknownProvider(String),
+    /// Provider plugin is not ready to serve traffic.
+    Unavailable(String),
+    /// User has no usable linked account for this provider.
+    RelinkRequired(String),
+    /// Vault key file is missing or corrupt while accounts exist.
+    VaultUnavailable(&'static str),
+    /// Filesystem I/O failure reading or writing vault or artwork cache files.
+    VaultIo(String),
+    /// Target remote entity or artwork was not found.
+    NotFound(&'static str),
+    /// Requested capability or endpoint is not supported.
+    NotSupported(&'static str),
+    /// Concurrency cap reached for this user and provider.
+    Busy,
+    /// Invalid request parameter.
+    BadRequest(&'static str),
+    /// Remote artwork upstream fetch or image decode failed.
+    ArtFetchFailed(String),
+    /// Unexpected internal error.
+    Internal(String),
+}
+
+impl ProvidersFailure {
+    /// Box this failure into a trait object for `Fallible<T>`.
+    pub fn boxed(self) -> Box<dyn Failure> {
+        Box::new(self)
+    }
+}
+
+impl fmt::Display for ProvidersFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotConfigured => f.write_str("providers module is not configured"),
+            Self::InvalidConfig(reason) => write!(f, "invalid providers configuration: {reason}"),
+            Self::UnknownProvider(id) => write!(f, "unknown provider `{id}`"),
+            Self::Unavailable(reason) => write!(f, "provider unavailable: {reason}"),
+            Self::RelinkRequired(id) => write!(f, "account link required for provider `{id}`"),
+            Self::VaultUnavailable(reason) => write!(f, "provider vault unavailable: {reason}"),
+            Self::VaultIo(reason) => write!(f, "provider storage I/O error: {reason}"),
+            Self::NotFound(msg) | Self::NotSupported(msg) | Self::BadRequest(msg) => {
+                f.write_str(msg)
+            }
+            Self::Busy => f.write_str("too many concurrent streams for this provider"),
+            Self::ArtFetchFailed(reason) => write!(f, "remote artwork fetch failed: {reason}"),
+            Self::Internal(reason) => write!(f, "providers internal error: {reason}"),
+        }
+    }
+}
+
+impl Failure for ProvidersFailure {
+    fn code(&self) -> FailureCode {
+        match self {
+            Self::NotConfigured => NOT_CONFIGURED,
+            Self::InvalidConfig(_) => INVALID_CONFIG,
+            Self::UnknownProvider(_) => UNKNOWN_PROVIDER,
+            Self::Unavailable(_) => UNAVAILABLE,
+            Self::RelinkRequired(_) => RELINK_REQUIRED,
+            Self::VaultUnavailable(_) => VAULT_UNAVAILABLE,
+            Self::VaultIo(_) => VAULT_IO,
+            Self::NotFound(_) => NOT_FOUND,
+            Self::NotSupported(_) => NOT_SUPPORTED,
+            Self::Busy => BUSY,
+            Self::BadRequest(_) => BAD_REQUEST,
+            Self::ArtFetchFailed(_) => ART_FETCH_FAILED,
+            Self::Internal(_) => INTERNAL,
+        }
+    }
+
+    fn status(&self) -> u16 {
+        match self {
+            Self::NotConfigured | Self::VaultIo(_) | Self::Internal(_) => 500,
+            Self::InvalidConfig(_) | Self::BadRequest(_) => 400,
+            Self::UnknownProvider(_) | Self::NotFound(_) => 404,
+            Self::Unavailable(_) | Self::VaultUnavailable(_) | Self::Busy => 503,
+            Self::RelinkRequired(_) => 401,
+            Self::NotSupported(_) => 501,
+            Self::ArtFetchFailed(_) => 502,
+        }
+    }
+
+    fn public_message(&self) -> &str {
+        match self {
+            Self::NotConfigured => "Provider service is not configured.",
+            Self::InvalidConfig(_) => "Provider configuration is invalid.",
+            Self::UnknownProvider(_) => "Provider was not found.",
+            Self::Unavailable(_) => "Provider is temporarily unavailable.",
+            Self::RelinkRequired(_) => "Please link or re-link your provider account.",
+            Self::VaultUnavailable(_) => "Provider credential vault is temporarily unavailable.",
+            Self::VaultIo(_) => "Provider storage failed.",
+            Self::NotFound(msg) | Self::NotSupported(msg) | Self::BadRequest(msg) => msg,
+            Self::Busy => "Too many concurrent streams are open for this provider.",
+            Self::ArtFetchFailed(_) => "Remote artwork could not be loaded.",
+            Self::Internal(_) => "Provider request failed unexpectedly.",
+        }
+    }
+}

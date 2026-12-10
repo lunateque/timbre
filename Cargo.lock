@@ -2035,6 +2035,7 @@ dependencies = [
  "timbre-kernel",
  "timbre-library",
  "timbre-playlists",
+ "timbre-providers",
  "timbre-stream",
  "timbre-subsonic",
  "timbre-subsonic_legacy",
@@ -2314,6 +2315,20 @@ version = "0.0.0"
 dependencies = [
  "timbre-edge-config",
  "timbre-edge-crypto",
+ "timbre-edge-sqlite",
+ "timbre-kernel",
+]
+
+[[package]]
+name = "timbre-providers"
+version = "0.0.0"
+dependencies = [
+ "timbre-edge-config",
+ "timbre-edge-crypto",
+ "timbre-edge-fetch",
+ "timbre-edge-image",
+ "timbre-edge-plugin",
+ "timbre-edge-runtime",
  "timbre-edge-sqlite",
  "timbre-kernel",
 ]

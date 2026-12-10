@@ -1,0 +1,31 @@
+//! Structured log events emitted by the `providers` module.
+
+use timbre_kernel::LogEvent;
+
+/// Background plugin supervision job lifecycle event.
+pub const SUPERVISE: LogEvent = LogEvent::new("providers.supervise");
+/// Module started with configured plugin count.
+pub const STARTED: LogEvent = LogEvent::new("providers.started");
+/// One configured provider failed to spawn or complete initial handshake.
+pub const PROVIDER_FAILED: LogEvent = LogEvent::new("providers.provider_failed");
+/// User linked an external provider account.
+pub const LINKED: LogEvent = LogEvent::new("providers.linked");
+/// User unlinked an external provider account.
+pub const UNLINKED: LogEvent = LogEvent::new("providers.unlinked");
+/// Plugin-initiated credential rotation persisted via CAS.
+pub const CREDENTIALS_UPDATED: LogEvent = LogEvent::new("providers.credentials_updated");
+/// Plugin-initiated credential rotation ignored (stale generation or unlinked account).
+pub const CREDENTIALS_UPDATE_IGNORED: LogEvent =
+    LogEvent::new("providers.credentials_update_ignored");
+/// New vault AEAD key file created on disk.
+pub const VAULT_KEY_CREATED: LogEvent = LogEvent::new("providers.vault_key_created");
+/// Vault key file missing or corrupt while encrypted accounts exist in SQLite.
+pub const VAULT_KEY_LOST: LogEvent = LogEvent::new("providers.vault_key_lost");
+/// Vault key file or parent directory has overly permissive Unix permissions.
+pub const VAULT_KEY_PERMISSIVE: LogEvent = LogEvent::new("providers.vault_key_permissive");
+/// Remote artwork fetched, decoded, and stored in the disk LRU cache.
+pub const ART_CACHED: LogEvent = LogEvent::new("providers.art_cached");
+/// Remote artwork entries evicted from disk LRU cache to enforce size cap.
+pub const ART_EVICTED: LogEvent = LogEvent::new("providers.art_evicted");
+/// User credentials and in-memory caches purged on `UserRemoved`.
+pub const USER_PURGED: LogEvent = LogEvent::new("providers.user_purged");

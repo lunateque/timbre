@@ -8,9 +8,11 @@ use timbre_edge_api::params;
 use timbre_edge_byteserve::if_none_match_etag;
 use timbre_kernel::artwork::{Artwork, ImageBody};
 use timbre_kernel::catalog::Catalog;
+use timbre_kernel::entity::{ArtHash, ArtId};
 use timbre_kernel::http::{Body, Method, Request, Response};
 use timbre_kernel::identity::UserName;
 use timbre_kernel::playlists::Playlists;
+use timbre_kernel::providers::RemoteArtwork;
 use timbre_kernel::text::is_valid_id;
 use timbre_kernel::{BoxFuture, Ctx, Fallible, PageRequest};
 
@@ -26,17 +28,15 @@ const REVALIDATE_CACHE: &[u8] = b"private, max-age=300, must-revalidate";
 /// `GET` and `HEAD /api/v1/artwork/{id}`.
 pub(crate) fn artwork(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
     Box::pin(async move {
-        let Some(artwork) = ctx.ports().get::<dyn Artwork>() else {
-            return Ok(
-                ApiError::unavailable("Artwork service is not available.").into_response(&ctx)
-            );
-        };
         let raw_id = match path_param(&req, "id") {
             Ok(id) if is_valid_id(id, 128) => id.to_owned(),
             Ok(_) => {
                 return Ok(ApiError::invalid_param("Invalid artwork id.").into_response(&ctx));
             }
             Err(err) => return Ok(err.into_response(&ctx)),
+        };
+        let Ok(parsed_art) = ArtId::parse(&raw_id) else {
+            return Ok(ApiError::invalid_param("Invalid artwork id.").into_response(&ctx));
         };
         let size = match params::opt_u32(&req, "size") {
             Ok(Some(0)) => {
@@ -63,6 +63,20 @@ pub(crate) fn artwork(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
             .cloned()
             .collect();
 
+        // Dispatch `pa~<32-hex>` to async `RemoteArtwork` independently of local
+        // `Artwork` so remote covers work even when `library` is removed.
+        if let ArtId::Remote(hash) = parsed_art {
+            let outcome = serve_remote_art(&ctx, &hash, size, is_head, &inm_headers).await;
+            drop(permit);
+            return Ok(render_art_outcome(&ctx, outcome, is_head));
+        }
+
+        let Some(artwork) = ctx.ports().get::<dyn Artwork>() else {
+            return Ok(
+                ApiError::unavailable("Artwork service is not available.").into_response(&ctx)
+            );
+        };
+
         let work_ctx = ctx.clone();
         let outcome = match ctx
             .blocking(move || {
@@ -84,33 +98,66 @@ pub(crate) fn artwork(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
             Err(panic_failure) => return Ok(from_failure(&ctx, &*panic_failure)),
         };
 
-        Ok(match outcome {
-            Ok(ArtOutcome::NotModified { etag, cache }) => Response::new(304)
+        Ok(render_art_outcome(&ctx, outcome, is_head))
+    })
+}
+
+fn render_art_outcome(ctx: &Ctx, outcome: Result<ArtOutcome, ApiError>, is_head: bool) -> Response {
+    match outcome {
+        Ok(ArtOutcome::NotModified { etag, cache }) => Response::new(304)
+            .with_header("etag", etag.as_bytes())
+            .with_header("cache-control", cache)
+            .with_header("x-content-type-options", b"nosniff"),
+        Ok(ArtOutcome::Found {
+            mime,
+            etag,
+            cache,
+            len,
+            bytes,
+        }) => {
+            let len_text = len.to_string();
+            let mut resp = Response::new(200)
+                .with_header("content-type", mime.as_bytes())
                 .with_header("etag", etag.as_bytes())
                 .with_header("cache-control", cache)
-                .with_header("x-content-type-options", b"nosniff"),
-            Ok(ArtOutcome::Found {
-                mime,
-                etag,
-                cache,
-                len,
-                bytes,
-            }) => {
-                let len_text = len.to_string();
-                let mut resp = Response::new(200)
-                    .with_header("content-type", mime.as_bytes())
-                    .with_header("etag", etag.as_bytes())
-                    .with_header("cache-control", cache)
-                    .with_header("x-content-type-options", b"nosniff");
-                if is_head {
-                    resp = resp.with_header("content-length", len_text.as_bytes());
-                } else {
-                    resp = resp.with_body(Body::Bytes(bytes));
-                }
-                resp
+                .with_header("x-content-type-options", b"nosniff");
+            if is_head {
+                resp = resp.with_header("content-length", len_text.as_bytes());
+            } else {
+                resp = resp.with_body(Body::Bytes(bytes));
             }
-            Err(err) => err.into_response(&ctx),
-        })
+            resp
+        }
+        Err(err) => err.into_response(ctx),
+    }
+}
+
+async fn serve_remote_art(
+    ctx: &Ctx,
+    hash: &ArtHash,
+    size: Option<u32>,
+    is_head: bool,
+    inm_headers: &[(String, Vec<u8>)],
+) -> Result<ArtOutcome, ApiError> {
+    let remote = ctx
+        .ports()
+        .get::<dyn RemoteArtwork>()
+        .ok_or_else(|| ApiError::unavailable("Remote artwork service is not available."))?;
+    let image = remote.image(ctx, hash, size).await?;
+    let etag = format!("\"{}\"", image.etag);
+    if if_none_match_etag(inm_headers, &image.etag) {
+        return Ok(ArtOutcome::NotModified {
+            etag,
+            cache: REVALIDATE_CACHE,
+        });
+    }
+    let (len, bytes) = read_image_body(image.body, is_head)?;
+    Ok(ArtOutcome::Found {
+        mime: image.mime,
+        etag,
+        cache: REVALIDATE_CACHE,
+        len,
+        bytes,
     })
 }
 
