@@ -87,6 +87,33 @@ impl Ledger {
         }
     }
 
+    /// Ledger for a remote timed stream or `HEAD` probe.
+    pub(crate) fn for_remote_timed(
+        ctx: Ctx,
+        started: Instant,
+        track: String,
+        user: Option<String>,
+        codec: String,
+        outcome: &'static str,
+    ) -> Self {
+        Self {
+            ctx,
+            started,
+            first_byte_ms: None,
+            track,
+            user,
+            client: String::new(),
+            mode: "remote_timed",
+            codec,
+            bitrate_kbps: 0,
+            outcome,
+            range: "none".to_owned(),
+            declared_total: None,
+            bytes_handed: 0,
+            terminal: None,
+        }
+    }
+
     /// Transition a direct `Asset` ledger once `Asset::deliver` is called.
     pub(crate) fn set_delivery(
         &mut self,

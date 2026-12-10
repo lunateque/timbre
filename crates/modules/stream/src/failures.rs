@@ -14,15 +14,31 @@ pub const OVERLOADED: FailureCode = FailureCode::new("stream.overloaded");
 pub const IO: FailureCode = FailureCode::new("stream.io");
 /// A direct-served file ended before delivering its declared byte count.
 pub const TRUNCATED: FailureCode = FailureCode::new("stream.truncated");
+/// Track requires client-side DRM playback (for example Apple `MusicKit`).
+pub const CLIENT_DRM: FailureCode = FailureCode::new("stream.client_drm");
+/// The external providers port required to resolve remote tracks is absent.
+pub const PROVIDERS_UNAVAILABLE: FailureCode = FailureCode::new("stream.providers_unavailable");
+/// Transcoding remote provider tracks is not supported in this release.
+pub const REMOTE_TRANSCODE_UNSUPPORTED: FailureCode =
+    FailureCode::new("stream.remote_transcode_unsupported");
+/// Authenticated user principal is required to stream remote provider tracks.
+pub const UNAUTHENTICATED: FailureCode = FailureCode::new("stream.unauthenticated");
+/// Track identifier is malformed.
+pub const INVALID_TRACK: FailureCode = FailureCode::new("stream.invalid_track");
 
 #[derive(Debug)]
 pub(crate) enum StreamFailure {
     NotConfigured,
     InvalidConfig,
     CatalogUnavailable,
+    ProvidersUnavailable,
     Overloaded,
     Io(std::io::Error),
     Truncated,
+    ClientDrm,
+    RemoteTranscodeUnsupported,
+    Unauthenticated,
+    InvalidTrack,
 }
 
 impl StreamFailure {
@@ -37,16 +53,28 @@ impl Failure for StreamFailure {
             Self::NotConfigured => NOT_CONFIGURED,
             Self::InvalidConfig => INVALID_CONFIG,
             Self::CatalogUnavailable => CATALOG_UNAVAILABLE,
+            Self::ProvidersUnavailable => PROVIDERS_UNAVAILABLE,
             Self::Overloaded => OVERLOADED,
             Self::Io(_) => IO,
             Self::Truncated => TRUNCATED,
+            Self::ClientDrm => CLIENT_DRM,
+            Self::RemoteTranscodeUnsupported => REMOTE_TRANSCODE_UNSUPPORTED,
+            Self::Unauthenticated => UNAUTHENTICATED,
+            Self::InvalidTrack => INVALID_TRACK,
         }
     }
 
     fn status(&self) -> u16 {
         match self {
             Self::InvalidConfig | Self::Io(_) | Self::Truncated => 500,
-            Self::NotConfigured | Self::CatalogUnavailable | Self::Overloaded => 503,
+            Self::NotConfigured
+            | Self::CatalogUnavailable
+            | Self::ProvidersUnavailable
+            | Self::Overloaded => 503,
+            Self::ClientDrm => 409,
+            Self::RemoteTranscodeUnsupported => 501,
+            Self::Unauthenticated => 401,
+            Self::InvalidTrack => 400,
         }
     }
 
@@ -55,12 +83,21 @@ impl Failure for StreamFailure {
             Self::NotConfigured => "Audio streaming is not configured.",
             Self::InvalidConfig => "Audio streaming configuration is invalid.",
             Self::CatalogUnavailable => "The music catalog is currently unavailable.",
+            Self::ProvidersUnavailable => "External music providers are currently unavailable.",
             Self::Overloaded => "Too many active audio streams; try again shortly.",
             Self::Io(error) => {
                 let _ = error.kind();
                 "The audio file could not be read."
             }
             Self::Truncated => "The audio file changed while streaming.",
+            Self::ClientDrm => {
+                "This track requires client-side DRM playback and cannot be streamed from the server."
+            }
+            Self::RemoteTranscodeUnsupported => {
+                "Transcoding external provider tracks is not supported."
+            }
+            Self::Unauthenticated => "Authentication is required to stream remote tracks.",
+            Self::InvalidTrack => "Invalid track identifier.",
         }
     }
 }

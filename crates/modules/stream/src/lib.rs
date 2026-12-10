@@ -10,14 +10,17 @@ mod ledger;
 pub mod log_events;
 mod permits;
 mod pull;
+mod remote;
 mod transcode;
 
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use timbre_kernel::catalog::Catalog;
+use timbre_kernel::entity::{EntityKind, EntityRef};
 use timbre_kernel::media::{
-    Asset, ClientCapabilities, Media, PlaybackDecision, TranscodeRequest, Transcoded,
+    Asset, ClientCapabilities, Media, OpenedStream, PlaybackDecision, StreamProbe,
+    TranscodeRequest, Transcoded,
 };
 use timbre_kernel::{BoxFuture, Ctx, Fallible, Port, Registry};
 
@@ -89,6 +92,10 @@ fn require_catalog(ctx: &Ctx) -> Fallible<Arc<dyn Catalog>> {
         .ok_or_else(|| StreamFailure::CatalogUnavailable.boxed())
 }
 
+fn parse_track_ref(track: &str) -> Fallible<EntityRef> {
+    EntityRef::parse_wire(EntityKind::Track, track).map_err(|_| StreamFailure::InvalidTrack.boxed())
+}
+
 impl Media for StreamModule {
     fn open(&self, ctx: &Ctx, track: &str) -> BoxFuture<Fallible<Box<dyn Asset>>> {
         let ctx = ctx.clone();
@@ -96,36 +103,67 @@ impl Media for StreamModule {
         let configured = self.configured().map(|c| Arc::clone(&c.direct_pool));
 
         Box::pin(async move {
-            let started = Instant::now();
             let direct_pool = configured?;
-            let catalog = require_catalog(&ctx)?;
-            let key = permit_key(&ctx);
-            let user = principal_user(&ctx);
-            let permit = direct_pool.acquire(&ctx, &key)?;
-            let hold = Arc::clone(&permit);
+            if let Ok(parsed) = parse_track_ref(&track_id)
+                && !parsed.is_local()
+            {
+                return match remote::open_remote(
+                    &ctx,
+                    &direct_pool,
+                    parsed,
+                    track_id,
+                    Duration::ZERO,
+                )
+                .await?
+                {
+                    OpenedStream::Asset(asset) => Ok(asset),
+                    OpenedStream::Timed(_) => {
+                        Err(StreamFailure::RemoteTranscodeUnsupported.boxed())
+                    }
+                };
+            }
+            open_local(&ctx, &direct_pool, track_id).await
+        })
+    }
 
-            let blocking_ctx = ctx.clone();
-            let blocking_track = track_id.clone();
-            let (open_res, _hold) = ctx
-                .blocking(move || {
-                    let result = (|| {
-                        let opened = catalog.open_media(&blocking_ctx, &blocking_track)?;
-                        let fs_meta = opened
-                            .file
-                            .metadata()
-                            .map_err(|e| StreamFailure::Io(e).boxed())?;
-                        Ok((opened, fs_meta))
-                    })();
-                    // Tuple drops left-to-right on cancellation, closing `File`
-                    // before `hold` returns the permit.
-                    (result, hold)
-                })
-                .await?;
-            let (opened, fs_meta) = open_res?;
+    fn open_stream(
+        &self,
+        ctx: &Ctx,
+        track: &str,
+        offset: Duration,
+    ) -> BoxFuture<Fallible<OpenedStream>> {
+        let ctx = ctx.clone();
+        let track_id = track.to_owned();
+        let configured = self.configured().map(|c| Arc::clone(&c.direct_pool));
 
-            let asset =
-                DirectAsset::from_opened(ctx, started, opened, &fs_meta, track_id, user, permit);
-            Ok(Box::new(asset) as Box<dyn Asset>)
+        Box::pin(async move {
+            let direct_pool = configured?;
+            if let Ok(parsed) = parse_track_ref(&track_id)
+                && !parsed.is_local()
+            {
+                return remote::open_remote(&ctx, &direct_pool, parsed, track_id, offset).await;
+            }
+            Ok(OpenedStream::Asset(
+                open_local(&ctx, &direct_pool, track_id).await?,
+            ))
+        })
+    }
+
+    fn head_stream(&self, ctx: &Ctx, track: &str) -> BoxFuture<Fallible<StreamProbe>> {
+        let ctx = ctx.clone();
+        let track_id = track.to_owned();
+        let configured = self.configured().map(|c| Arc::clone(&c.direct_pool));
+
+        Box::pin(async move {
+            let direct_pool = configured?;
+            if let Ok(parsed) = parse_track_ref(&track_id)
+                && !parsed.is_local()
+            {
+                return remote::head_remote(&ctx, parsed, track_id).await;
+            }
+            Ok(StreamProbe::Asset(
+                open_local(&ctx, &direct_pool, track_id).await?,
+            ))
         })
     }
 
@@ -140,6 +178,11 @@ impl Media for StreamModule {
         });
 
         Box::pin(async move {
+            if let Ok(parsed) = parse_track_ref(&req.track_id)
+                && !parsed.is_local()
+            {
+                return Err(StreamFailure::RemoteTranscodeUnsupported.boxed());
+            }
             let (settings, direct_pool, transcode_pool) = configured?;
             let catalog = require_catalog(&ctx)?;
             run_transcode(ctx, catalog, settings, direct_pool, transcode_pool, req).await
@@ -158,6 +201,11 @@ impl Media for StreamModule {
 
         Box::pin(async move {
             let settings = configured?;
+            if let Ok(parsed) = parse_track_ref(&track_id)
+                && !parsed.is_local()
+            {
+                return remote::decide_remote(&ctx, parsed).await;
+            }
             let catalog = require_catalog(&ctx)?;
             let blocking_ctx = ctx.clone();
             let source = ctx
@@ -166,6 +214,49 @@ impl Media for StreamModule {
             Ok(decide_source(&source, &caps, settings))
         })
     }
+}
+
+async fn open_local(
+    ctx: &Ctx,
+    direct_pool: &Arc<PermitPool>,
+    track_id: String,
+) -> Fallible<Box<dyn Asset>> {
+    let started = Instant::now();
+    let catalog = require_catalog(ctx)?;
+    let key = permit_key(ctx);
+    let user = principal_user(ctx);
+    let permit = direct_pool.acquire(ctx, &key)?;
+    let hold = Arc::clone(&permit);
+
+    let blocking_ctx = ctx.clone();
+    let blocking_track = track_id.clone();
+    let (open_res, _hold) = ctx
+        .blocking(move || {
+            let result = (|| {
+                let opened = catalog.open_media(&blocking_ctx, &blocking_track)?;
+                let fs_meta = opened
+                    .file
+                    .metadata()
+                    .map_err(|e| StreamFailure::Io(e).boxed())?;
+                Ok((opened, fs_meta))
+            })();
+            // Tuple drops left-to-right on cancellation, closing `File`
+            // before `hold` returns the permit.
+            (result, hold)
+        })
+        .await?;
+    let (opened, fs_meta) = open_res?;
+
+    let asset = DirectAsset::from_opened(
+        ctx.clone(),
+        started,
+        opened,
+        &fs_meta,
+        track_id,
+        user,
+        permit,
+    );
+    Ok(Box::new(asset) as Box<dyn Asset>)
 }
 
 /// Register the `stream` module's `[stream]` config validation and `Media` port.

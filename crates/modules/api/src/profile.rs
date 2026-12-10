@@ -3,7 +3,11 @@
 
 use crate::log_events::DEVICE_PROFILE_UNREADABLE;
 use crate::support::settings;
+use std::path::PathBuf;
+use std::time::Duration;
+use timbre_kernel::catalog::MediaSource;
 use timbre_kernel::directory::{Directory, StreamFormat, StreamProfile};
+use timbre_kernel::media::{CodecProfile, PlaybackDecision};
 use timbre_kernel::{Ctx, log};
 
 pub(crate) async fn effective(ctx: &Ctx, asked: StreamProfile) -> StreamProfile {
@@ -51,4 +55,101 @@ async fn of_device(ctx: &Ctx) -> StreamProfile {
         code = failure.code().as_str()
     );
     StreamProfile::default()
+}
+
+pub(crate) fn remote_media_source(verdict: &PlaybackDecision) -> MediaSource {
+    match verdict {
+        PlaybackDecision::DirectPlay {
+            container,
+            codec,
+            bitrate_kbps,
+            sample_rate,
+            channels,
+        } => MediaSource {
+            path: PathBuf::new(),
+            container: container.clone(),
+            codec: codec.clone(),
+            bitrate_kbps: *bitrate_kbps,
+            sample_rate: *sample_rate,
+            channels: *channels,
+            bit_depth: None,
+            duration: Duration::ZERO,
+            size: 0,
+        },
+        PlaybackDecision::Transcode {
+            codec,
+            container,
+            bitrate_kbps,
+            sample_rate,
+            channels,
+            ..
+        } => MediaSource {
+            path: PathBuf::new(),
+            container: (*container).to_owned(),
+            codec: codec.codec_name().to_owned(),
+            bitrate_kbps: Some(*bitrate_kbps),
+            sample_rate: Some(*sample_rate),
+            channels: Some(*channels),
+            bit_depth: None,
+            duration: Duration::ZERO,
+            size: 0,
+        },
+    }
+}
+
+/// Map short client codec names (e.g. `"flac"`, `"opus"`, `"aac"`, `"alac"`,
+/// `"pcm"`) to canonical `(container, codec)` pairs stored by `library`.
+pub(crate) fn expand_codec_profiles(codecs: &[String]) -> Vec<CodecProfile> {
+    let mut profiles = Vec::new();
+    let mut push = |container: &str, codec: &str| {
+        profiles.push(CodecProfile {
+            container: container.to_owned(),
+            codecs: vec![codec.to_owned()],
+            max_bitrate_kbps: None,
+            max_channels: None,
+            max_sample_rate: None,
+        });
+    };
+    for raw in codecs {
+        let lower = raw.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            continue;
+        }
+        match lower.as_str() {
+            "flac" => {
+                push("flac", "flac");
+                push("ogg", "flac");
+                push("mp4", "flac");
+            }
+            "mp3" => {
+                push("mp3", "mp3");
+                push("mp4", "mp3");
+                push("wav", "mp3");
+                push("aiff", "mp3");
+            }
+            "opus" => {
+                push("ogg", "opus");
+                push("mp4", "opus");
+            }
+            "vorbis" => push("ogg", "vorbis"),
+            "aac" => {
+                push("mp4", "aac");
+                push("aac", "aac");
+            }
+            "alac" => {
+                push("mp4", "alac");
+                push("aiff", "alac");
+            }
+            "pcm" => {
+                push("wav", "pcm");
+                push("aiff", "pcm");
+            }
+            "wav" => push("wav", "pcm"),
+            "aiff" => push("aiff", "pcm"),
+            "wavpack" => push("wavpack", "wavpack"),
+            "ape" => push("ape", "ape"),
+            other => push(other, other),
+        }
+    }
+    profiles
 }

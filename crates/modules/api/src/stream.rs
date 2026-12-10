@@ -7,12 +7,16 @@ use timbre_edge_api::convert::stream_decision_wire;
 use timbre_edge_api::envelope::{MAX_CODEC_ARRAY_LEN, json_ok, parse_optional_json_body};
 use timbre_edge_api::model_stream::StreamDecisionRequest;
 use timbre_edge_api::params;
-use timbre_edge_byteserve::{ServeOptions, serve_asset, serve_transcoded};
+use timbre_edge_byteserve::{
+    ServeOptions, serve_asset, serve_timed, serve_timed_head, serve_transcoded,
+};
 use timbre_kernel::catalog::{Catalog, MediaSource};
 use timbre_kernel::directory::{StreamFormat, StreamProfile};
+use timbre_kernel::entity::{EntityKind, EntityRef};
 use timbre_kernel::http::{Method, Request, Response};
 use timbre_kernel::media::{
-    ClientCapabilities, CodecProfile, Media, TargetCodec, TranscodeRequest,
+    ClientCapabilities, CodecProfile, Media, OpenedStream, StreamProbe, TargetCodec,
+    TranscodeRequest,
 };
 use timbre_kernel::{BoxFuture, Ctx, Fallible};
 
@@ -31,16 +35,27 @@ pub(crate) fn direct(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
             Ok(id) => id.to_owned(),
             Err(err) => return Ok(err.into_response(&ctx)),
         };
-        let client = Some(client_label(&req));
-        match media.open(&ctx, &id).await {
-            Ok(asset) => Ok(serve_asset(
-                &req,
-                asset,
-                &ServeOptions {
-                    client,
-                    download_filename: None,
-                },
-            )),
+        let offset_ms = match params::opt_u64(&req, "offset_ms") {
+            Ok(v) => v.unwrap_or(0),
+            Err(err) => return Ok(ApiError::from(err).into_response(&ctx)),
+        };
+        let opts = ServeOptions {
+            client: Some(client_label(&req)),
+            download_filename: None,
+        };
+        if req.method == Method::Head {
+            return match media.head_stream(&ctx, &id).await {
+                Ok(StreamProbe::Asset(asset)) => Ok(serve_asset(&req, asset, &opts)),
+                Ok(StreamProbe::Timed { mime }) => Ok(serve_timed_head(&mime)),
+                Err(failure) => Ok(from_failure(&ctx, &*failure)),
+            };
+        }
+        match media
+            .open_stream(&ctx, &id, Duration::from_millis(offset_ms))
+            .await
+        {
+            Ok(OpenedStream::Asset(asset)) => Ok(serve_asset(&req, asset, &opts)),
+            Ok(OpenedStream::Timed(timed)) => Ok(serve_timed(timed)),
             Err(failure) => Ok(from_failure(&ctx, &*failure)),
         }
     })
@@ -54,11 +69,6 @@ pub(crate) fn decision(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> 
                 ApiError::unavailable("Streaming service is not available.").into_response(&ctx)
             );
         };
-        let Some(catalog) = ctx.ports().get::<dyn Catalog>() else {
-            return Ok(
-                ApiError::unavailable("Catalog service is not available.").into_response(&ctx)
-            );
-        };
         let id = match path_param(&req, "id") {
             Ok(id) => id.to_owned(),
             Err(err) => return Ok(err.into_response(&ctx)),
@@ -70,6 +80,22 @@ pub(crate) fn decision(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> 
         let parsed = match validate_decision_request(&body) {
             Ok(parsed) => parsed,
             Err(err) => return Ok(err.into_response(&ctx)),
+        };
+
+        if EntityRef::parse_wire(EntityKind::Track, &id).is_ok_and(|r| !r.is_local()) {
+            return match media.decide(&ctx, &id, ClientCapabilities::default()).await {
+                Ok(verdict) => {
+                    let source = profile::remote_media_source(&verdict);
+                    Ok(json_ok(&stream_decision_wire(&source, &verdict)))
+                }
+                Err(failure) => Ok(from_failure(&ctx, &*failure)),
+            };
+        }
+
+        let Some(catalog) = ctx.ports().get::<dyn Catalog>() else {
+            return Ok(
+                ApiError::unavailable("Catalog service is not available.").into_response(&ctx)
+            );
         };
 
         let work_ctx = ctx.clone();
@@ -267,7 +293,7 @@ fn build_capabilities(
 
     let direct_play = match body.direct_play_codecs.as_ref() {
         Some(codecs) => {
-            let profiles = expand_codec_profiles(codecs);
+            let profiles = profile::expand_codec_profiles(codecs);
             match effective.format {
                 Some(StreamFormat::Transcode(target)) => {
                     let wanted = target.codec_name();
@@ -306,61 +332,4 @@ fn build_capabilities(
         max_sample_rate: body.max_sample_rate,
         max_transcode_sample_rate: body.max_sample_rate,
     }
-}
-
-/// Map short client codec names (e.g. `"flac"`, `"opus"`, `"aac"`, `"alac"`,
-/// `"pcm"`) to canonical `(container, codec)` pairs stored by `library`.
-fn expand_codec_profiles(codecs: &[String]) -> Vec<CodecProfile> {
-    let mut profiles = Vec::new();
-    let mut push = |container: &str, codec: &str| {
-        profiles.push(CodecProfile {
-            container: container.to_owned(),
-            codecs: vec![codec.to_owned()],
-            max_bitrate_kbps: None,
-            max_channels: None,
-            max_sample_rate: None,
-        });
-    };
-    for raw in codecs {
-        let lower = raw.trim().to_ascii_lowercase();
-        if lower.is_empty() {
-            continue;
-        }
-        match lower.as_str() {
-            "flac" => {
-                push("flac", "flac");
-                push("ogg", "flac");
-                push("mp4", "flac");
-            }
-            "mp3" => {
-                push("mp3", "mp3");
-                push("mp4", "mp3");
-                push("wav", "mp3");
-                push("aiff", "mp3");
-            }
-            "opus" => {
-                push("ogg", "opus");
-                push("mp4", "opus");
-            }
-            "vorbis" => push("ogg", "vorbis"),
-            "aac" => {
-                push("mp4", "aac");
-                push("aac", "aac");
-            }
-            "alac" => {
-                push("mp4", "alac");
-                push("aiff", "alac");
-            }
-            "pcm" => {
-                push("wav", "pcm");
-                push("aiff", "pcm");
-            }
-            "wav" => push("wav", "pcm"),
-            "aiff" => push("aiff", "pcm"),
-            "wavpack" => push("wavpack", "wavpack"),
-            "ape" => push("ape", "ape"),
-            other => push(other, other),
-        }
-    }
-    profiles
 }
