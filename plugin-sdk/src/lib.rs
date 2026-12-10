@@ -21,8 +21,8 @@ pub use frame::{
     MAX_CONTROL_FRAME, MAX_DATA_FRAME, read_frame, write_frame,
 };
 pub use protocol::{
-    AccountContext, AuthKind, CredentialsUpdatedPayload, Delivery, GoAwayPayload, HostHello,
-    PROTOCOL_VERSION, PluginError, PluginHello, Request,
+    AccountContext, AuthKind, Capability, CredentialsUpdatedPayload, Delivery, GoAwayPayload,
+    HostHello, PROTOCOL_VERSION, PluginError, PluginHello, Request,
 };
 pub use runtime::{ProviderHandler, RequestCtx, ResponseOutcome, StreamProducer, run, run_with_io};
 pub use sys::{IpcPipes, claim_ipc as init, spawn_child as spawn};

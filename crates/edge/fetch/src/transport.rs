@@ -96,11 +96,12 @@ impl AsyncWrite for TransportStream {
     }
 }
 
-/// Connect directly to `pinned_addr`, negotiate TLS if `https://`, and execute
+/// Connect across pre-validated `pinned_addrs` (falling back across DNS
+/// records such as IPv6 to IPv4), negotiate TLS if `https://`, and execute
 /// one HTTP/1.1 request within `deadline`.
 pub(crate) async fn send_pinned(
     tls: &TlsConnector,
-    pinned_addr: SocketAddr,
+    pinned_addrs: &[SocketAddr],
     url: &ParsedUrl,
     method: Method,
     range: Option<ByteSpan>,
@@ -108,22 +109,7 @@ pub(crate) async fn send_pinned(
     deadline: Instant,
 ) -> Fallible<http::Response<Incoming>> {
     let host_label = url.host_str();
-
-    let tcp = timeout_at(deadline, TcpStream::connect(pinned_addr))
-        .await
-        .map_err(|_| {
-            FetchFailure::Timeout {
-                host: host_label.clone(),
-            }
-            .boxed()
-        })?
-        .map_err(|err| {
-            FetchFailure::ConnectFailed {
-                host: host_label.clone(),
-                reason: err.to_string(),
-            }
-            .boxed()
-        })?;
+    let tcp = connect_any_pinned(pinned_addrs, &host_label, deadline).await?;
 
     let stream = match url.scheme {
         Scheme::Http => TransportStream::Plain(tcp),
@@ -225,4 +211,59 @@ fn build_http_request(
         }
         .boxed()
     })
+}
+
+async fn connect_any_pinned(
+    pinned_addrs: &[SocketAddr],
+    host_label: &str,
+    deadline: Instant,
+) -> Fallible<TcpStream> {
+    let mut last_err: Option<io::Error> = None;
+    for &addr in pinned_addrs {
+        match timeout_at(deadline, TcpStream::connect(addr)).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(err)) => last_err = Some(err),
+            Err(_) => {
+                return Err(FetchFailure::Timeout {
+                    host: host_label.to_owned(),
+                }
+                .boxed());
+            }
+        }
+    }
+    let reason = last_err.map_or_else(
+        || "no verified addresses available".to_owned(),
+        |err| err.to_string(),
+    );
+    Err(FetchFailure::ConnectFailed {
+        host: host_label.to_owned(),
+        reason,
+    }
+    .boxed())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn connect_any_pinned_falls_back_from_closed_addr_to_live_addr() {
+        let dead_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind dead");
+        let dead_addr = dead_listener.local_addr().expect("dead addr");
+        drop(dead_listener);
+
+        let live_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind live");
+        let live_addr = live_listener.local_addr().expect("live addr");
+        let accept = tokio::spawn(async move { live_listener.accept().await.is_ok() });
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let stream = connect_any_pinned(&[dead_addr, live_addr], "dual.example", deadline)
+            .await
+            .expect("should fall back to live address");
+        assert_eq!(stream.peer_addr().expect("peer"), live_addr);
+        drop(stream);
+        assert!(accept.await.expect("accept task"));
+    }
 }

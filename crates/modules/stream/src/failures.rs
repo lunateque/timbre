@@ -14,7 +14,7 @@ pub const OVERLOADED: FailureCode = FailureCode::new("stream.overloaded");
 pub const IO: FailureCode = FailureCode::new("stream.io");
 /// A direct-served file ended before delivering its declared byte count.
 pub const TRUNCATED: FailureCode = FailureCode::new("stream.truncated");
-/// Track requires client-side DRM playback (for example Apple `MusicKit`).
+/// Track requires client-side DRM playback.
 pub const CLIENT_DRM: FailureCode = FailureCode::new("stream.client_drm");
 /// The external providers port required to resolve remote tracks is absent.
 pub const PROVIDERS_UNAVAILABLE: FailureCode = FailureCode::new("stream.providers_unavailable");

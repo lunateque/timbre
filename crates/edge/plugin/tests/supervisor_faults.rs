@@ -33,8 +33,8 @@ fn test_ctx() -> (Ctx, Shared, Arc<timbre_kernel::Kernel>) {
 fn mock_hello() -> PluginHello {
     PluginHello {
         protocol: 1,
-        provider_id: "ytm".to_owned(),
-        display_name: "YouTube Music".to_owned(),
+        provider_id: "beta".to_owned(),
+        display_name: "Fixture Beta".to_owned(),
         plugin_version: "0.1.0".to_owned(),
         auth_kind: WireAuthKind::None,
         deliveries: vec![WireDelivery::Bytes],
@@ -147,7 +147,7 @@ async fn ping_timeout_kills_hung_plugin_and_restarts_healthy_replacement() {
         }),
     });
 
-    let mut cfg = PluginConfig::new("mock-ytm", "0".repeat(64));
+    let mut cfg = PluginConfig::new("mock-beta", "0".repeat(64));
     cfg.ping_interval = Duration::from_millis(40);
     cfg.pong_timeout = Duration::from_millis(100);
     cfg.backoff_base = Duration::from_millis(20);
@@ -253,7 +253,7 @@ async fn window_exceeded_protocol_violation_kills_and_restarts_plugin() {
         }),
     });
 
-    let mut cfg = PluginConfig::new("mock-ytm", "0".repeat(64));
+    let mut cfg = PluginConfig::new("mock-beta", "0".repeat(64));
     cfg.ping_interval = Duration::from_secs(5);
     cfg.backoff_base = Duration::from_millis(20);
     cfg.backoff_max = Duration::from_millis(80);

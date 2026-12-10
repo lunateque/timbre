@@ -12,8 +12,8 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::Duration;
 use timbre_provider_sdk::{
-    AuthKind, DataWriter, Delivery, MAX_DATA_FRAME, PROTOCOL_VERSION, PluginError, PluginHello,
-    ProviderHandler, Request, RequestCtx, ResponseOutcome,
+    AuthKind, Capability, DataWriter, Delivery, MAX_DATA_FRAME, PROTOCOL_VERSION, PluginError,
+    PluginHello, ProviderHandler, Request, RequestCtx, ResponseOutcome,
 };
 
 const FIXTURE_TRACK_SIZE: u64 = 655_360;
@@ -51,7 +51,7 @@ fn param_u64(params: &Value, key: &str) -> Option<u64> {
 fn track_item(native: &str, title: &str, dur_ms: u64, num: u32, delivery: &str) -> Value {
     let (art_key, fmt) = match delivery {
         "timed" => ("cover_al1", "mp3_128"),
-        "client_drm" => ("cover_drm1", "apple_musickit"),
+        "client_drm" => ("cover_drm1", "fixture_cdm"),
         _ => ("cover_al1", "ogg_vorbis_320"),
     };
     json!({
@@ -79,8 +79,7 @@ fn lookup_item(raw: &str) -> Option<Value> {
         "al1" => Some(json!({
             "id": "fixture~al1", "native": "al1", "kind": "album", "title": "Fixture Album",
             "artists": [{"id": "fixture~ar1", "name": "Fixture Artist"}], "duration_ms": 630_000,
-            "isrc": Value::Null, "art_key": "cover_al1", "delivery": "bytes", "scope": "public",
-            "year": 2026
+            "isrc": Value::Null, "art_key": "cover_al1", "delivery": "bytes", "scope": "public", "year": 2026
         })),
         "pl1" => Some(json!({
             "id": "fixture~pl1", "native": "pl1", "kind": "playlist", "title": "Fixture Playlist",
@@ -204,21 +203,13 @@ impl FixtureProvider {
             .ok_or_else(|| PluginError::invalid_request("missing track native id"))?;
         match strip_prefix(raw) {
             "t1" | "crash_mid" => Ok(ResponseOutcome::json(json!({
-                "proxied": {
-                    "size": FIXTURE_TRACK_SIZE, "format": "ogg_vorbis_320",
-                    "mime": "audio/ogg", "container": "ogg", "codec": "vorbis"
-                }
+                "proxied": {"size": FIXTURE_TRACK_SIZE, "format": "ogg_vorbis_320", "mime": "audio/ogg", "container": "ogg", "codec": "vorbis"}
             }))),
             "drm1" => Ok(ResponseOutcome::json(json!({
-                "client_drm": {
-                    "scheme": "apple_musickit", "storefront": "us", "catalog_id": "1440857781"
-                }
+                "client_drm": {"scheme": "fixture_cdm", "storefront": "us", "catalog_id": "fixture-drm-1"}
             }))),
             "t2" => Ok(ResponseOutcome::json(json!({
-                "timed": {
-                    "mime": "audio/mpeg", "container": "mp3", "codec": "mp3",
-                    "duration_ms": 210_000, "seekable": true
-                }
+                "timed": {"mime": "audio/mpeg", "container": "mp3", "codec": "mp3", "duration_ms": 210_000, "seekable": true}
             }))),
             other => Err(PluginError::not_found(format!("unknown track {other}"))),
         }
@@ -304,14 +295,22 @@ impl FixtureProvider {
             .or_else(|| param_u64(&req.params, "generation"))
             .unwrap_or(1);
         let next_gen = prev_gen.saturating_add(1);
-        ctx.emit_credentials_updated(
+        let accepted = ctx.emit_credentials_updated(
             account.clone(),
             next_gen,
             format!("refreshed-cred-gen-{next_gen}"),
         )?;
         Ok(ResponseOutcome::json(json!({
-            "account": account, "generation": next_gen, "refreshed": true
+            "account": account, "generation": next_gen, "refreshed": true, "accepted": accepted
         })))
+    }
+    fn handle_env_has(params: &Value) -> Result<ResponseOutcome, PluginError> {
+        let name = param_str(params, &["name"])
+            .filter(|k| !k.is_empty())
+            .ok_or_else(|| PluginError::invalid_request("missing env name"))?;
+        Ok(ResponseOutcome::json(
+            json!({ "present": std::env::var_os(name).is_some() }),
+        ))
     }
     fn handle_art_url(params: &Value) -> Result<ResponseOutcome, PluginError> {
         let art_key = param_str(params, &["art_key"])
@@ -329,7 +328,6 @@ impl FixtureProvider {
 
 impl ProviderHandler for FixtureProvider {
     fn hello(&self) -> PluginHello {
-        let caps = "search fetch collections locate read timed";
         PluginHello {
             protocol: PROTOCOL_VERSION,
             provider_id: "fixture".to_owned(),
@@ -337,7 +335,14 @@ impl ProviderHandler for FixtureProvider {
             plugin_version: "0.1.0".to_owned(),
             auth_kind: AuthKind::OAuthPkce,
             deliveries: vec![Delivery::Bytes, Delivery::Timed, Delivery::ClientDrm],
-            capabilities: caps.split_whitespace().map(str::to_owned).collect(),
+            capabilities: vec![
+                Capability::Search,
+                Capability::Fetch,
+                Capability::Collections,
+                Capability::Locate,
+                Capability::Read,
+                Capability::Timed,
+            ],
             fetch_hosts: vec!["cdn.fixture.invalid".to_owned()],
         }
     }
@@ -361,6 +366,7 @@ impl ProviderHandler for FixtureProvider {
             "account.complete_link" => Self::handle_complete_link(&req.params),
             "account.refresh" => Self::handle_refresh(ctx, &req),
             "art.url" => Self::handle_art_url(&req.params),
+            "env.has" => Self::handle_env_has(&req.params),
             other => Err(PluginError::invalid_request(format!("unknown op {other}"))),
         }
     }

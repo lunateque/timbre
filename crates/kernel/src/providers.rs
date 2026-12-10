@@ -42,7 +42,7 @@ pub struct SourceMeta {
 }
 
 /// Random-access byte source backing both local files and remote `Bytes`
-/// streams (progressive HTTP locators, `librespot` decrypted Vorbis).
+/// streams (progressive HTTP locators or plugin-streamed random-access reads).
 ///
 /// Because [`ByteSource::read`] returns a `'static` [`BoxFuture`],
 /// implementations must keep shared state behind `Arc` internally.
@@ -58,7 +58,7 @@ pub trait ByteSource: Send + Sync {
     ) -> BoxFuture<Fallible<Pin<Box<dyn Chunks + Send + Sync>>>>;
 }
 
-/// Time-seekable encoded audio stream (`SoundCloud` HLS, Internet Radio, live).
+/// Time-seekable encoded audio stream (HLS playlists, Internet radio, live).
 pub struct TimedStream {
     /// Wire MIME type.
     pub mime: String,
@@ -76,10 +76,10 @@ pub struct TimedStream {
     pub body: Pin<Box<dyn Chunks + Send + Sync>>,
 }
 
-/// Playback ticket for client-side CDM decryption (Apple Music).
+/// Playback ticket for client-side CDM decryption.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClientDrmTicket {
-    /// DRM scheme identifier (for example `"apple_musickit"`).
+    /// DRM scheme identifier (for example `"fixture_cdm"`).
     pub scheme: String,
     /// Storefront / region code (for example `"us"`).
     pub storefront: String,
@@ -271,15 +271,13 @@ pub struct ProviderSearchPage {
     pub degraded: Option<String>,
 }
 
-/// Short-lived Apple Music playback session returned to `drm=apple` devices.
+/// Short-lived client-side DRM playback session for a matching `scheme`.
 #[derive(Clone, Debug)]
-pub struct AppleSession {
-    /// Minted ES256 `MusicKit` developer token (TTL <= 24 h).
-    pub developer_token: Secret<String>,
-    /// Per-user Music User Token.
-    pub music_user_token: Secret<String>,
-    /// Storefront code.
-    pub storefront: String,
+pub struct ClientDrmSession {
+    /// DRM scheme identifier negotiated between client and provider plugin.
+    pub scheme: String,
+    /// Opaque session payload consumed by the client CDM (never logged).
+    pub payload: Secret<String>,
 }
 
 /// Async remote artwork fetcher backed by `remote_art`, DNS-pinned `edge/fetch`,
@@ -353,8 +351,7 @@ pub trait Providers: Port {
         page: PageRequest<'_>,
     ) -> BoxFuture<Fallible<Page<ProviderItem>>>;
 
-    /// Probe remote playback metadata for `HEAD` without starting an upstream
-    /// audio stream or acquiring a stream read permit.
+    /// Probe remote playback metadata for `HEAD` without starting a stream.
     fn probe_head(
         &self,
         ctx: &Ctx,
@@ -373,17 +370,13 @@ pub trait Providers: Port {
         offset: Duration,
     ) -> BoxFuture<Fallible<Opened>>;
 
-    /// Synchronous, memory-only snapshot of `user`'s linked provider accounts
-    /// and live supervisor health. Never performs SQLite or network I/O.
+    /// Memory-only snapshot of `user`'s linked accounts and supervisor health.
     fn account_view(&self, user: &UserName) -> AccountView;
 
-    /// Synchronous in-memory snapshot cache lookup used by `Entities::materialize`
-    /// to avoid network round-trips on hot paths.
+    /// Memory-only snapshot cache lookup used by `Entities::materialize`.
     fn cached_snapshot(&self, user: &UserName, entity_ref: &EntityRef) -> Option<ProviderItem>;
 
-    /// Persist a cached item's `(provider, art_key)` mapping into durable
-    /// `remote_art` storage before `Entities::materialize` commits, ensuring
-    /// `pa~<hash>` survives restarts after a search-cache hit.
+    /// Persist a cached item's `(provider, art_key)` mapping before materializing.
     ///
     /// # Errors
     /// Returns a storage failure if persistence fails.
@@ -392,7 +385,12 @@ pub trait Providers: Port {
         Ok(())
     }
 
-    /// Issue a short-lived Apple Music client playback session for an
-    /// authenticated device declaring `drm=apple`.
-    fn apple_session(&self, ctx: &Ctx, user: &UserName) -> BoxFuture<Fallible<AppleSession>>;
+    /// Issue a short-lived client-side DRM playback session for `scheme`.
+    fn client_drm_session(
+        &self,
+        ctx: &Ctx,
+        user: &UserName,
+        provider: &ProviderId,
+        scheme: &str,
+    ) -> BoxFuture<Fallible<ClientDrmSession>>;
 }

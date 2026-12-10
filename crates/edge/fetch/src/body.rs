@@ -9,6 +9,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Mutex, PoisonError};
 use std::task::{Context, Poll};
+use std::time::Duration;
 use timbre_kernel::http::Chunks;
 use timbre_kernel::{Ctx, Fallible, log};
 use tokio::time::{Instant, Sleep, sleep_until};
@@ -31,10 +32,20 @@ pub(crate) struct FetchAudit {
     pub(crate) started: Instant,
 }
 
+/// Timeout semantics enforced while draining a [`BoundedChunks`] body.
+#[derive(Clone, Copy)]
+pub(crate) enum BodyTimeout {
+    /// Fixed total deadline for buffered metadata/artwork requests.
+    Total(Instant),
+    /// Per-chunk idle ceiling reset on every non-empty frame (streaming audio).
+    Idle(Duration),
+}
+
 struct BoundedInner {
     body: Pin<Box<Incoming>>,
     deadline: Pin<Box<Sleep>>,
-    max_bytes: u64,
+    idle_reset: Option<Duration>,
+    max_bytes: Option<u64>,
     received: u64,
     finished: bool,
     audit: FetchAudit,
@@ -98,14 +109,19 @@ pub(crate) struct BoundedChunks {
 impl BoundedChunks {
     pub(crate) fn new(
         body: Incoming,
-        deadline: Instant,
-        max_bytes: u64,
+        timeout: BodyTimeout,
+        max_bytes: Option<u64>,
         audit: FetchAudit,
     ) -> Self {
+        let (initial_deadline, idle_reset) = match timeout {
+            BodyTimeout::Total(deadline) => (deadline, None),
+            BodyTimeout::Idle(idle) => (Instant::now() + idle, Some(idle)),
+        };
         Self {
             inner: Mutex::new(BoundedInner {
                 body: Box::pin(body),
-                deadline: Box::pin(sleep_until(deadline)),
+                deadline: Box::pin(sleep_until(initial_deadline)),
+                idle_reset,
                 max_bytes,
                 received: 0,
                 finished: false,
@@ -150,12 +166,17 @@ impl Chunks for BoundedChunks {
                     if data.is_empty() {
                         continue;
                     }
+                    if let Some(idle) = inner.idle_reset {
+                        inner.deadline.as_mut().reset(Instant::now() + idle);
+                    }
                     let chunk_len = u64::try_from(data.len()).unwrap_or(u64::MAX);
                     let next_total = inner.received.saturating_add(chunk_len);
-                    if next_total > inner.max_bytes {
+                    if let Some(limit) = inner.max_bytes
+                        && next_total > limit
+                    {
                         inner.log_failed(crate::failures::RESPONSE_TOO_LARGE.as_str());
                         return Poll::Ready(Some(Err(FetchFailure::ResponseTooLarge {
-                            max_bytes: inner.max_bytes,
+                            max_bytes: limit,
                         }
                         .boxed())));
                     }

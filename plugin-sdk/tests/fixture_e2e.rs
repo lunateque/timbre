@@ -5,9 +5,9 @@ use std::io::Read;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 use timbre_provider_sdk::{
-    AccountContext, AuthKind, CredentialsUpdatedPayload, Delivery, FLAG_END, Frame, FrameType,
-    HostHello, MAX_DATA_FRAME, PROTOCOL_VERSION, PluginError, PluginHello, Request, read_frame,
-    write_frame,
+    AccountContext, AuthKind, Capability, CredentialsUpdatedPayload, Delivery, FLAG_END, Frame,
+    FrameType, HostHello, MAX_DATA_FRAME, PROTOCOL_VERSION, PluginError, PluginHello, Request,
+    read_frame, write_frame,
 };
 
 struct FixtureHarness {
@@ -103,7 +103,14 @@ fn stdout_redirection_and_core_ops() {
     );
     assert_eq!(
         fx.hello.capabilities,
-        vec!["search", "fetch", "collections", "locate", "read", "timed"]
+        vec![
+            Capability::Search,
+            Capability::Fetch,
+            Capability::Collections,
+            Capability::Locate,
+            Capability::Read,
+            Capability::Timed
+        ]
     );
 
     // search
@@ -138,28 +145,21 @@ fn stdout_redirection_and_core_ops() {
     // locate proxied + client_drm
     let loc_t1 = fx.call_json(9, "locate", json!({"native": "t1"}));
     assert_eq!(
-        loc_t1,
-        json!({
-            "proxied": {
-                "size": 655_360,
-                "format": "ogg_vorbis_320",
-                "mime": "audio/ogg",
-                "container": "ogg",
-                "codec": "vorbis"
-            }
-        })
+        loc_t1["proxied"],
+        json!({"size": 655_360, "format": "ogg_vorbis_320", "mime": "audio/ogg", "container": "ogg", "codec": "vorbis"})
     );
     let loc_drm = fx.call_json(11, "locate", json!({"native": "drm1"}));
     assert_eq!(
         loc_drm,
-        json!({
-            "client_drm": {
-                "scheme": "apple_musickit",
-                "storefront": "us",
-                "catalog_id": "1440857781"
-            }
-        })
+        json!({"client_drm": {"scheme": "fixture_cdm", "storefront": "us", "catalog_id": "fixture-drm-1"}})
     );
+    // PluginError carries explicit HTTP status on Err frames (404, not default 502).
+    fx.send_req(13, "locate", json!({"native": "missing"}), None);
+    let nf = fx.recv_frame().expect("not_found frame");
+    assert_eq!(nf.header.frame_type, FrameType::Err);
+    let nf_err: PluginError = serde_json::from_slice(&nf.payload).unwrap();
+    assert_eq!(nf_err.code, "not_found");
+    assert_eq!(nf_err.status, 404);
 
     // Graceful GoAway + verify stray println! went strictly to stderr.
     write_frame(
@@ -180,7 +180,7 @@ fn stdout_redirection_and_core_ops() {
         .unwrap();
     assert!(
         stderr_text.contains("rogue stdout test"),
-        "expected stray println! on stderr, got: {stderr_text:?}"
+        "stderr: {stderr_text:?}"
     );
 }
 
@@ -196,48 +196,49 @@ fn account_link_and_refresh_emits_credentials_updated() {
     );
     assert_eq!(completed["account_id"], "fixture-acct-1");
 
-    fx.send_req(
-        5,
-        "account.refresh",
-        json!({}),
-        Some(AccountContext {
+    for (idx, (req_id, stream, ack_val)) in [(5, 2, true), (7, 4, false)].into_iter().enumerate() {
+        let ver = 5 + u64::try_from(idx).unwrap();
+        let acct = AccountContext {
             id: "fixture-acct-1".to_owned(),
-            version: 5,
-            credential: "old-cred".to_owned(),
-        }),
-    );
-    let mut got_cred_update = None;
-    let mut got_resp = None;
-    for _ in 0..2 {
-        let frame = fx.recv_frame().expect("refresh frame");
-        match frame.header.frame_type {
-            FrameType::CredentialsUpdated => {
-                assert_eq!(frame.header.stream_id, 2);
-                assert_eq!(frame.header.flags, FLAG_END);
-                let payload: CredentialsUpdatedPayload =
-                    serde_json::from_slice(&frame.payload).unwrap();
-                // Host replies on the plugin-initiated even stream; plugin must accept cleanly.
-                let ack = Frame::resp(2, FLAG_END, br#"{"accepted":true}"#.to_vec()).unwrap();
-                write_frame(&mut fx.stdin, &ack).unwrap();
-                got_cred_update = Some(payload);
-            }
-            FrameType::Resp => {
-                assert_eq!(frame.header.stream_id, 5);
-                assert_eq!(frame.header.flags, FLAG_END);
-                got_resp = Some(serde_json::from_slice::<Value>(&frame.payload).unwrap());
-            }
-            other => panic!("unexpected frame {other:?}"),
-        }
+            version: ver,
+            credential: "old".to_owned(),
+        };
+        fx.send_req(req_id, "account.refresh", json!({}), Some(acct));
+        let cred_f = fx.recv_frame().expect("CredentialsUpdated frame");
+        assert_eq!(
+            (
+                cred_f.header.frame_type,
+                cred_f.header.stream_id,
+                cred_f.header.flags
+            ),
+            (FrameType::CredentialsUpdated, stream, FLAG_END)
+        );
+        let cred: CredentialsUpdatedPayload = serde_json::from_slice(&cred_f.payload).unwrap();
+        assert_eq!(
+            (cred.account.as_str(), cred.generation),
+            ("fixture-acct-1", ver + 1)
+        );
+        let ack_body = serde_json::to_vec(&json!({"accepted": ack_val})).unwrap();
+        write_frame(
+            &mut fx.stdin,
+            &Frame::resp(stream, FLAG_END, ack_body).unwrap(),
+        )
+        .unwrap();
+        let resp_f = fx.recv_frame().expect("refresh resp");
+        assert_eq!(
+            (resp_f.header.frame_type, resp_f.header.stream_id),
+            (FrameType::Resp, req_id)
+        );
+        let resp: Value = serde_json::from_slice(&resp_f.payload).unwrap();
+        assert_eq!(
+            (resp["generation"].as_u64(), resp["accepted"].as_bool()),
+            (Some(ver + 1), Some(ack_val))
+        );
     }
-    let cred = got_cred_update.expect("CredentialsUpdated frame");
-    assert_eq!(cred.account, "fixture-acct-1");
-    assert_eq!(cred.generation, 6);
-    assert_eq!(cred.credential, "refreshed-cred-gen-6");
-    assert_eq!(got_resp.unwrap()["generation"], 6);
-
-    // Verify connection stays healthy after host ack on even stream 2.
-    let ping_after = fx.call_json(7, "collections", json!({}));
-    assert_eq!(ping_after["items"][0]["id"], "fixture~pl1");
+    assert_eq!(
+        fx.call_json(9, "collections", json!({}))["items"][0]["id"],
+        "fixture~pl1"
+    );
 
     drop(fx.stdin);
     assert!(fx.child.wait().unwrap().success());

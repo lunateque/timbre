@@ -50,12 +50,30 @@ pub enum Delivery {
     ClientDrm,
 }
 
+/// Operation capability flags advertised by a provider plugin in [`PluginHello`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Capability {
+    /// Ephemeral catalog search.
+    Search,
+    /// Fresh metadata fetch by entity reference.
+    Fetch,
+    /// User collection / playlist browsing.
+    Collections,
+    /// Upstream locator resolution (`edge/fetch` HTTP or HLS).
+    Locate,
+    /// Direct byte-range streaming through plugin `DATA` frames.
+    Read,
+    /// Time-seekable streaming through plugin `DATA` frames.
+    Timed,
+}
+
 /// Plugin handshake payload encoded in the plugin's `TPV1` `Hello` frame.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginHello {
     /// Wire protocol version (must be `1`).
     pub protocol: u32,
-    /// Validated lowercase provider identifier (for example `"fixture"`, `"sc"`).
+    /// Validated lowercase provider identifier (for example `"fixture"`, `"alpha"`).
     pub provider_id: String,
     /// Human-readable provider display name.
     pub display_name: String,
@@ -65,8 +83,9 @@ pub struct PluginHello {
     pub auth_kind: AuthKind,
     /// Audio delivery classes this plugin can produce.
     pub deliveries: Vec<Delivery>,
-    /// Supported operation capability labels (for example `"search"`, `"read"`).
-    pub capabilities: Vec<String>,
+    /// Supported operation capabilities matching the host `PluginCapability` enum.
+    #[serde(default)]
+    pub capabilities: Vec<Capability>,
     /// Hostnames permitted for host-side `edge/fetch` HTTP/HLS/artwork requests.
     pub fetch_hosts: Vec<String>,
 }
@@ -116,6 +135,10 @@ pub struct Request {
     pub params: Value,
 }
 
+const fn default_error_status() -> u16 {
+    502
+}
+
 /// Structured plugin-to-host `Err` frame JSON payload.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginError {
@@ -123,48 +146,64 @@ pub struct PluginError {
     pub code: String,
     /// User-safe error summary.
     pub message: String,
+    /// Suggested HTTP status code mapped by the host (clamped to `400..=599`).
+    #[serde(default = "default_error_status")]
+    pub status: u16,
     /// Whether retrying the request may succeed.
     pub retryable: bool,
 }
 
 impl PluginError {
-    /// Create a new [`PluginError`].
+    /// Create a new [`PluginError`] with default HTTP status `502`.
     pub fn new(code: impl Into<String>, message: impl Into<String>, retryable: bool) -> Self {
         Self {
             code: code.into(),
             message: message.into(),
+            status: default_error_status(),
             retryable,
         }
     }
 
-    /// Build a non-retryable `"invalid_request"` error.
+    /// Override the suggested HTTP status code on this error.
+    #[must_use]
+    pub const fn with_status(mut self, status: u16) -> Self {
+        self.status = status;
+        self
+    }
+
+    /// Build a non-retryable `"invalid_request"` (`400`) error.
     pub fn invalid_request(message: impl Into<String>) -> Self {
-        Self::new("invalid_request", message, false)
+        Self::new("invalid_request", message, false).with_status(400)
     }
 
-    /// Build a non-retryable `"not_found"` error.
+    /// Build a non-retryable `"not_found"` (`404`) error.
     pub fn not_found(message: impl Into<String>) -> Self {
-        Self::new("not_found", message, false)
+        Self::new("not_found", message, false).with_status(404)
     }
 
-    /// Build a non-retryable `"cancelled"` error.
+    /// Build a non-retryable `"cancelled"` (`499`) error.
     pub fn cancelled() -> Self {
-        Self::new("cancelled", "request cancelled", false)
+        Self::new("cancelled", "request cancelled", false).with_status(499)
     }
 
-    /// Build a non-retryable `"unauthorized"` error.
+    /// Build a non-retryable `"unauthorized"` (`401`) error.
     pub fn unauthorized(message: impl Into<String>) -> Self {
-        Self::new("unauthorized", message, false)
+        Self::new("unauthorized", message, false).with_status(401)
     }
 
-    /// Build a retryable `"unavailable"` error.
+    /// Build a retryable `"rate_limited"` (`429`) error.
+    pub fn rate_limited(message: impl Into<String>) -> Self {
+        Self::new("rate_limited", message, true).with_status(429)
+    }
+
+    /// Build a retryable `"unavailable"` (`503`) error.
     pub fn unavailable(message: impl Into<String>) -> Self {
-        Self::new("unavailable", message, true)
+        Self::new("unavailable", message, true).with_status(503)
     }
 
-    /// Build a non-retryable `"internal"` error.
+    /// Build a non-retryable `"internal"` (`500`) error.
     pub fn internal(message: impl Into<String>) -> Self {
-        Self::new("internal", message, false)
+        Self::new("internal", message, false).with_status(500)
     }
 }
 
@@ -237,7 +276,7 @@ mod tests {
             plugin_version: "0.1.0".to_owned(),
             auth_kind: AuthKind::OAuthPkce,
             deliveries: vec![Delivery::Bytes, Delivery::Timed, Delivery::ClientDrm],
-            capabilities: vec!["search".to_owned(), "read".to_owned()],
+            capabilities: vec![Capability::Search, Capability::Read],
             fetch_hosts: vec!["cdn.fixture.invalid".to_owned()],
         };
         let encoded = serde_json::to_string(&hello).unwrap();

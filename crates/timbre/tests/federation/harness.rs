@@ -63,11 +63,10 @@ pub(crate) fn build_fixture() -> (PathBuf, String) {
                 .status()
                 .unwrap();
             assert!(status.success(), "provider-fixture build failed");
-            let bin = root
-                .join("plugin-sdk")
-                .join("target")
-                .join("debug")
-                .join(format!("provider-fixture{}", std::env::consts::EXE_SUFFIX));
+            let bin = root.join(format!(
+                "plugin-sdk/target/debug/provider-fixture{}",
+                std::env::consts::EXE_SUFFIX
+            ));
             let bytes = fs::read(&bin).unwrap();
             let digest = sha256(&bytes);
             (bin, hex_encode(digest.as_bytes()))
@@ -232,8 +231,10 @@ impl FedStack {
             max_redirects: 2,
             max_bytes: 2 * 1024 * 1024,
             timeout: Duration::from_secs(5),
+            idle_timeout: Duration::from_secs(5),
             allowed_ports: vec![art_port],
             allow_loopback_for_tests: true,
+            ..FetchPolicy::default()
         });
 
         let resources = Resources::new()

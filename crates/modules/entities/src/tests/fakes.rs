@@ -16,7 +16,7 @@ use timbre_kernel::playlists::{
     CreatePlaylist, PlaylistDetail, PlaylistSummary, PlaylistSyncPage, Playlists, UpdatePlaylist,
 };
 use timbre_kernel::providers::{
-    AppleSession, FormatPref, LinkCompletion, LinkStart, Opened, ProviderHealth, ProviderItem,
+    ClientDrmSession, FormatPref, LinkCompletion, LinkStart, Opened, ProviderHealth, ProviderItem,
     ProviderSearchPage, ProviderStatus, Providers, StreamHead,
 };
 use timbre_kernel::testing::Shared;
@@ -215,7 +215,13 @@ impl Providers for StubProviders {
         self.remembered_art.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
-    fn apple_session(&self, _: &Ctx, _: &UserName) -> BoxFuture<Fallible<AppleSession>> {
+    fn client_drm_session(
+        &self,
+        _: &Ctx,
+        _: &UserName,
+        _: &ProviderId,
+        _: &str,
+    ) -> BoxFuture<Fallible<ClientDrmSession>> {
         Box::pin(async { unreachable!() })
     }
 }

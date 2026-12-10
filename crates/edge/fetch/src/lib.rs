@@ -22,8 +22,9 @@ pub mod fuzzing;
 pub use body::collect_chunks;
 pub use client::{FetchBytesResponse, FetchMethod, FetchRequest, FetchResponse, Fetcher};
 pub use guard::{
-    DEFAULT_MAX_BYTES, DEFAULT_MAX_REDIRECTS, DEFAULT_TIMEOUT, FetchPolicy, host_allowed,
-    is_forbidden_ip, is_forbidden_ipv4, is_forbidden_ipv6, is_ip_allowed, validate_resolved_addrs,
+    DEFAULT_IDLE_TIMEOUT, DEFAULT_MAX_BYTES, DEFAULT_MAX_REDIRECTS, DEFAULT_TIMEOUT, FetchPolicy,
+    host_allowed, is_forbidden_ip, is_forbidden_ipv4, is_forbidden_ipv6, is_ip_allowed,
+    validate_resolved_addrs,
 };
 pub use headers::{MAX_PLUGIN_HEADER_BYTES, is_forbidden_header_name};
 pub use hls::{

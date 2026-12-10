@@ -281,3 +281,22 @@ async fn cross_origin_redirect_strips_authorization_and_plugin_headers() {
         "same-origin redirect dropped Authorization: {captured_same:?}"
     );
 }
+
+#[tokio::test]
+async fn localhost_falls_back_across_dns_records_to_ipv4_listener() {
+    let addr =
+        common::spawn_http_server(|_req| async move { common::bytes_response(200, "dual-ok") })
+            .await;
+
+    let (ctx, _logs) = common::test_ctx();
+    let fetcher = Fetcher::new(common::loopback_policy(&[addr.port()])).expect("fetcher");
+    let resp = fetcher
+        .fetch_bytes(
+            &ctx,
+            FetchRequest::get(format!("http://localhost:{}/track.mp3", addr.port())),
+        )
+        .await
+        .expect("localhost should connect via IPv4 even if ::1 fails");
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.bytes, b"dual-ok");
+}

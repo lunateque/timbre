@@ -5,7 +5,7 @@ mod types;
 
 pub use types::{FetchBytesResponse, FetchMethod, FetchRequest, FetchResponse};
 
-use crate::body::{BoundedChunks, EmptyChunks, FetchAudit, collect_chunks};
+use crate::body::{BodyTimeout, BoundedChunks, EmptyChunks, FetchAudit, collect_chunks};
 use crate::failures::{FetchFailure, RESPONSE_TOO_LARGE, TOO_MANY_REDIRECTS};
 use crate::guard::{DEFAULT_MAX_REDIRECTS, FetchPolicy, validate_and_pin};
 use crate::headers::validate_plugin_headers;
@@ -45,13 +45,58 @@ impl Fetcher {
 
     /// Execute an outbound HTTP/HTTPS request and return a streaming response.
     ///
+    /// Enforces `FetchPolicy::timeout` on DNS/connect/TLS/response headers per
+    /// hop and `FetchPolicy::idle_timeout` between consecutive body chunks,
+    /// without imposing a total transfer timeout or the buffered 16 MiB body
+    /// cap (unless `FetchPolicy::max_stream_bytes` is explicitly configured).
+    ///
     /// # Errors
     /// Returns `fetch.*` failures for invalid URLs, SSRF/host/port/scheme
     /// rejections, invalid plugin headers, redirect limits, transport or TLS
     /// errors, timeouts, and oversized declared responses.
     pub async fn fetch(&self, ctx: &Ctx, req: FetchRequest) -> Fallible<FetchResponse> {
+        self.fetch_with_limits(
+            ctx,
+            req,
+            self.policy.max_stream_bytes,
+            BodyTimeout::Idle(self.policy.idle_timeout),
+        )
+        .await
+    }
+
+    /// Execute an outbound fetch and buffer the complete response body up to
+    /// `FetchPolicy::max_bytes` within `FetchPolicy::timeout`.
+    ///
+    /// # Errors
+    /// Returns any `fetch.*` error raised while fetching or reading the body.
+    pub async fn fetch_bytes(&self, ctx: &Ctx, req: FetchRequest) -> Fallible<FetchBytesResponse> {
+        let total_deadline = Instant::now() + self.policy.timeout;
+        let response = self
+            .fetch_with_limits(
+                ctx,
+                req,
+                Some(self.policy.max_bytes),
+                BodyTimeout::Total(total_deadline),
+            )
+            .await?;
+        let bytes = collect_chunks(response.body).await?;
+        Ok(FetchBytesResponse {
+            status: response.status,
+            final_url: response.final_url,
+            headers: response.headers,
+            content_type: response.content_type,
+            bytes,
+        })
+    }
+
+    async fn fetch_with_limits(
+        &self,
+        ctx: &Ctx,
+        req: FetchRequest,
+        max_bytes: Option<u64>,
+        body_timeout: BodyTimeout,
+    ) -> Fallible<FetchResponse> {
         let started = Instant::now();
-        let deadline = started + self.policy.timeout;
 
         let mut active_headers = validate_plugin_headers(req.headers.expose())?;
         let mut current_url = ParsedUrl::parse(&req.url)?;
@@ -60,18 +105,23 @@ impl Fetcher {
         let mut hops: usize = 0;
 
         loop {
-            let pinned_addr = validate_and_pin(ctx, &current_url, &self.policy, deadline).await?;
+            let hop_deadline = match body_timeout {
+                BodyTimeout::Total(deadline) => deadline,
+                BodyTimeout::Idle(_) => Instant::now() + self.policy.timeout,
+            };
+            let pinned_addrs =
+                validate_and_pin(ctx, &current_url, &self.policy, hop_deadline).await?;
             let host_label = current_url.host_str();
             let path_label = current_url.path().to_owned();
 
             let response = match send_pinned(
                 &self.tls,
-                pinned_addr,
+                &pinned_addrs,
                 &current_url,
                 method.to_http(),
                 req.range,
                 &active_headers,
-                deadline,
+                hop_deadline,
             )
             .await
             {
@@ -104,31 +154,17 @@ impl Fetcher {
 
             return build_response(
                 ctx,
-                &self.policy,
                 &current_url,
                 method,
                 &parts,
                 incoming,
-                (started, deadline),
+                ResponseLimits {
+                    started,
+                    max_bytes,
+                    body_timeout,
+                },
             );
         }
-    }
-
-    /// Execute an outbound fetch and buffer the complete response body up to
-    /// `FetchPolicy::max_bytes` within `FetchPolicy::timeout`.
-    ///
-    /// # Errors
-    /// Returns any `fetch.*` error raised while fetching or reading the body.
-    pub async fn fetch_bytes(&self, ctx: &Ctx, req: FetchRequest) -> Fallible<FetchBytesResponse> {
-        let response = self.fetch(ctx, req).await?;
-        let bytes = collect_chunks(response.body).await?;
-        Ok(FetchBytesResponse {
-            status: response.status,
-            final_url: response.final_url,
-            headers: response.headers,
-            content_type: response.content_type,
-            bytes,
-        })
     }
 }
 
@@ -187,16 +223,26 @@ fn follow_redirect(
     Ok(next_url)
 }
 
+#[derive(Clone, Copy)]
+struct ResponseLimits {
+    started: Instant,
+    max_bytes: Option<u64>,
+    body_timeout: BodyTimeout,
+}
+
 fn build_response(
     ctx: &Ctx,
-    policy: &FetchPolicy,
     current_url: &ParsedUrl,
     method: FetchMethod,
     parts: &http::response::Parts,
     incoming: hyper::body::Incoming,
-    timing: (Instant, Instant),
+    limits: ResponseLimits,
 ) -> Fallible<FetchResponse> {
-    let (started, deadline) = timing;
+    let ResponseLimits {
+        started,
+        max_bytes,
+        body_timeout,
+    } = limits;
     let status = parts.status.as_u16();
     let host_label = current_url.host_str();
     let path_label = current_url.path().to_owned();
@@ -208,8 +254,9 @@ fn build_response(
     let headers = collect_headers(&parts.headers);
 
     if method != FetchMethod::Head
+        && let Some(limit) = max_bytes
         && let Some(declared) = content_length
-        && declared > policy.max_bytes
+        && declared > limit
     {
         log_failed(
             ctx,
@@ -218,10 +265,7 @@ fn build_response(
             RESPONSE_TOO_LARGE.as_str(),
             started,
         );
-        return Err(FetchFailure::ResponseTooLarge {
-            max_bytes: policy.max_bytes,
-        }
-        .boxed());
+        return Err(FetchFailure::ResponseTooLarge { max_bytes: limit }.boxed());
     }
 
     let body: Pin<Box<dyn Chunks + Send + Sync>> =
@@ -241,8 +285,8 @@ fn build_response(
         } else {
             Box::pin(BoundedChunks::new(
                 incoming,
-                deadline,
-                policy.max_bytes,
+                body_timeout,
+                max_bytes,
                 FetchAudit {
                     ctx: ctx.clone(),
                     host: host_label,

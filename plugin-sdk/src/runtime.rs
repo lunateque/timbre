@@ -10,7 +10,7 @@ use crate::writer::{DataWriter, FrameWriter, StreamState, lock_unpoison};
 use serde_json::Value;
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const EPOCH_MS_THRESHOLD: u64 = 1_000_000_000_000;
@@ -57,6 +57,7 @@ pub struct RequestCtx {
     deadline_ms: u64,
     stream: Arc<StreamState>,
     writer: FrameWriter,
+    active: Arc<Mutex<ActiveTable>>,
     next_plugin_stream_id: Arc<AtomicU32>,
 }
 
@@ -66,6 +67,7 @@ impl RequestCtx {
         deadline_ms: u64,
         stream: Arc<StreamState>,
         writer: FrameWriter,
+        active: Arc<Mutex<ActiveTable>>,
         next_plugin_stream_id: Arc<AtomicU32>,
     ) -> Self {
         Self {
@@ -74,6 +76,7 @@ impl RequestCtx {
             deadline_ms,
             stream,
             writer,
+            active,
             next_plugin_stream_id,
         }
     }
@@ -104,18 +107,21 @@ impl RequestCtx {
     }
 
     /// Emit a plugin-initiated `CredentialsUpdated` (`0x0B`) control frame on
-    /// the next even stream identifier so the host atomically persists a rotated
-    /// account credential via CAS.
+    /// the next even stream identifier and await the host's CAS acknowledgement.
+    ///
+    /// Returns `Ok(true)` when the host persisted the rotated credential, or
+    /// `Ok(false)` when a newer generation won the CAS race.
     ///
     /// # Errors
-    /// Returns [`PluginError`] if the payload fails encoding, plugin stream ids
-    /// are exhausted, or the IPC writer pipe is closed.
+    /// Returns [`PluginError`] if encoding fails, plugin stream ids are
+    /// exhausted, the host returns an `Err` frame, or the acknowledgement
+    /// times out / the IPC pipe closes.
     pub fn emit_credentials_updated(
         &self,
         account: impl Into<String>,
         generation: u64,
         credential: impl Into<String>,
-    ) -> Result<(), PluginError> {
+    ) -> Result<bool, PluginError> {
         let plugin_stream_id = self.next_plugin_stream_id.fetch_add(2, Ordering::Relaxed);
         if plugin_stream_id == 0 || !plugin_stream_id.is_multiple_of(2) {
             return Err(PluginError::unavailable("plugin stream ids exhausted"));
@@ -129,9 +135,32 @@ impl RequestCtx {
             .map_err(|err| PluginError::internal(format!("encode credentials update: {err}")))?;
         let frame = Frame::credentials_updated(plugin_stream_id, bytes)
             .map_err(|err| PluginError::internal(err.to_string()))?;
-        self.writer
-            .send_control(frame)
-            .map_err(|_| PluginError::unavailable("IPC writer closed"))
+        let (tx, rx) = mpsc::sync_channel(1);
+        lock_unpoison(&self.active)
+            .pending_acks
+            .insert(plugin_stream_id, tx);
+        if self.writer.send_control(frame).is_err() {
+            lock_unpoison(&self.active)
+                .pending_acks
+                .remove(&plugin_stream_id);
+            return Err(PluginError::unavailable("IPC writer closed"));
+        }
+        let wait = self
+            .remaining()
+            .clamp(Duration::from_millis(250), Duration::from_secs(10));
+        let outcome = rx.recv_timeout(wait);
+        lock_unpoison(&self.active)
+            .pending_acks
+            .remove(&plugin_stream_id);
+        match outcome {
+            Ok(res) => res,
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(PluginError::unavailable(
+                "timed out waiting for host credentials ack",
+            )),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(PluginError::unavailable(
+                "IPC connection closed awaiting credentials ack",
+            )),
+        }
     }
 }
 
@@ -307,12 +336,13 @@ where
         }
     }
 
-    // Wake every blocked DataWriter before joining workers in non-exiting mode.
+    // Wake every blocked DataWriter and pending host ack before joining workers.
     {
-        let table = lock_unpoison(&active);
+        let mut table = lock_unpoison(&active);
         for stream in table.streams.values() {
             stream.close();
         }
+        table.pending_acks.clear();
     }
     for handle in worker_handles {
         let _ = handle.join();

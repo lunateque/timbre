@@ -38,8 +38,8 @@ fn test_ctx() -> Ctx {
 fn mock_hello() -> PluginHello {
     PluginHello {
         protocol: 1,
-        provider_id: "sc".to_owned(),
-        display_name: "SoundCloud".to_owned(),
+        provider_id: "alpha".to_owned(),
+        display_name: "Fixture Alpha".to_owned(),
         plugin_version: "0.9.0".to_owned(),
         auth_kind: WireAuthKind::OauthPkce,
         deliveries: vec![
@@ -52,7 +52,7 @@ fn mock_hello() -> PluginHello {
             PluginCapability::Read,
             PluginCapability::Timed,
         ],
-        fetch_hosts: vec!["cf-media.sndcdn.com".to_owned()],
+        fetch_hosts: vec!["cdn.fixture.invalid".to_owned()],
     }
 }
 
@@ -217,14 +217,14 @@ async fn hello_unary_rpc_err_and_streaming_with_window_refill() {
         saw_window: Arc::clone(&saw_window),
     });
     let mut cfg = PluginConfig::new("mock-plugin", "0".repeat(64));
-    cfg.expected_provider_id = Some("sc".to_owned());
+    cfg.expected_provider_id = Some("alpha".to_owned());
 
     let client = PluginSupervisor::start_with_launcher(ctx, cfg, launcher)
         .await
         .unwrap();
     assert_eq!(client.health(), ProviderHealth::Ready);
     let desc = client.descriptor().unwrap();
-    assert_eq!(desc.id.as_str(), "sc");
+    assert_eq!(desc.id.as_str(), "alpha");
     assert_eq!(desc.auth_kind, ProviderAuthKind::OAuthPkce);
     assert!(desc.supports_search);
 

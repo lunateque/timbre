@@ -296,7 +296,7 @@ fn build_fetch_policy(core: &ProvidersCore, ctx: &Ctx, provider: &ProviderId) ->
         max_redirects: 5,
         max_bytes: MAX_DOWNLOAD_BYTES,
         timeout: ART_FETCH_TIMEOUT,
-        allowed_ports: Vec::new(),
-        allow_loopback_for_tests: false,
+        idle_timeout: ART_FETCH_TIMEOUT,
+        ..FetchPolicy::default()
     }
 }

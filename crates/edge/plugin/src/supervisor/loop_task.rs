@@ -80,9 +80,28 @@ pub(super) async fn supervise_loop(
             }
         }
 
+        let graceful_goaway =
+            matches!(ended, SessionEnd::Disconnected(DisconnectReason::GoAway(_)));
+
         let stable_threshold = state.config.backoff_base.max(Duration::from_millis(1));
-        if current.started_at.elapsed() >= stable_threshold {
+        if graceful_goaway || current.started_at.elapsed() >= stable_threshold {
             consecutive_failures = 0;
+        }
+
+        // Plugin-initiated GOAWAY is a graceful drain, never a crash against
+        // the sliding circuit breaker; respawn cleanly unless replacement fails.
+        if graceful_goaway {
+            if state.shutting_down.load(Ordering::Acquire) {
+                break;
+            }
+            match attempt_respawn(&state, launcher.as_ref()).await {
+                RespawnOutcome::Ready(session) => {
+                    current = session;
+                    continue;
+                }
+                RespawnOutcome::Halt => break,
+                RespawnOutcome::Retry => {}
+            }
         }
 
         let Some(next_session) = restart_with_backoff(

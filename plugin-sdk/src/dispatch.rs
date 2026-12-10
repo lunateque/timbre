@@ -4,16 +4,20 @@ use crate::frame::{FLAG_END, Frame, FrameError, FrameType};
 use crate::protocol::{GoAwayPayload, PluginError, Request};
 use crate::runtime::{ProviderHandler, RequestCtx, ResponseOutcome};
 use crate::writer::{DataWriter, FrameWriter, StreamState, lock_unpoison};
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 
 const MAX_CONCURRENT_REQUESTS: usize = 128;
 
+pub(crate) type HostAckSender = mpsc::SyncSender<Result<bool, PluginError>>;
+
 pub(crate) struct ActiveTable {
     pub(crate) streams: HashMap<u32, Arc<StreamState>>,
+    pub(crate) pending_acks: HashMap<u32, HostAckSender>,
     pub(crate) draining: bool,
 }
 
@@ -21,6 +25,7 @@ impl ActiveTable {
     pub(crate) fn new() -> Self {
         Self {
             streams: HashMap::new(),
+            pending_acks: HashMap::new(),
             draining: false,
         }
     }
@@ -126,7 +131,7 @@ pub(crate) fn dispatch_frame<H: ProviderHandler>(
         FrameType::Resp | FrameType::Err
             if frame.header.stream_id != 0 && frame.header.stream_id.is_multiple_of(2) =>
         {
-            // Host acknowledgement for plugin-initiated streams (e.g. `CredentialsUpdated`).
+            resolve_host_ack(active, frame);
             Ok(false)
         }
         FrameType::Req => {
@@ -190,7 +195,7 @@ fn spawn_request_worker<H: ProviderHandler>(
         if table.draining {
             let _ = writer.send_stream_error(
                 stream_id,
-                &PluginError::new("shutting_down", "plugin is draining", true),
+                &PluginError::new("shutting_down", "plugin is draining", true).with_status(503),
             );
             return;
         }
@@ -220,7 +225,7 @@ fn spawn_request_worker<H: ProviderHandler>(
         .spawn(move || {
             let _guard = StreamGuard {
                 stream_id,
-                active: worker_active,
+                active: Arc::clone(&worker_active),
                 writer: worker_writer.clone(),
                 exit_on_eof,
             };
@@ -230,6 +235,7 @@ fn spawn_request_worker<H: ProviderHandler>(
                 &task_handler,
                 &stream_state,
                 &worker_writer,
+                worker_active,
                 plugin_stream_ids,
                 max_data_frame,
             );
@@ -250,12 +256,17 @@ fn spawn_request_worker<H: ProviderHandler>(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal request executor keeps explicit runtime dependencies without globals"
+)]
 fn execute_request<H: ProviderHandler>(
     stream_id: u32,
     req: Request,
     handler: &Arc<H>,
     stream_state: &Arc<StreamState>,
     writer: &FrameWriter,
+    active: Arc<Mutex<ActiveTable>>,
     next_plugin_stream_id: Arc<AtomicU32>,
     max_data_frame: usize,
 ) {
@@ -264,6 +275,7 @@ fn execute_request<H: ProviderHandler>(
         req.deadline_ms,
         Arc::clone(stream_state),
         writer.clone(),
+        active,
         next_plugin_stream_id,
     );
     match handler.handle_request(&ctx, req) {
@@ -331,4 +343,30 @@ fn send_json_resp_ok(
             false
         }
     }
+}
+
+#[derive(Deserialize)]
+struct CredentialsAck {
+    accepted: bool,
+}
+
+fn resolve_host_ack(active: &Arc<Mutex<ActiveTable>>, frame: &Frame) {
+    let waiter = lock_unpoison(active)
+        .pending_acks
+        .remove(&frame.header.stream_id);
+    let Some(tx) = waiter else {
+        return;
+    };
+    let outcome = match frame.header.frame_type {
+        FrameType::Resp => serde_json::from_slice::<CredentialsAck>(&frame.payload)
+            .map(|ack| ack.accepted)
+            .map_err(|_| PluginError::internal("malformed host credentials ack")),
+        FrameType::Err => {
+            let err = serde_json::from_slice::<PluginError>(&frame.payload)
+                .unwrap_or_else(|_| PluginError::unavailable("host rejected credentials update"));
+            Err(err)
+        }
+        _ => return,
+    };
+    let _ = tx.send(outcome);
 }

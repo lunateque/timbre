@@ -30,10 +30,16 @@ pub(crate) fn test_ctx() -> (Ctx, Shared) {
 pub(crate) fn loopback_policy(ports: &[u16]) -> FetchPolicy {
     FetchPolicy {
         allow_http: true,
-        fetch_hosts: Vec::new(),
+        fetch_hosts: vec![
+            "127.0.0.1".to_owned(),
+            "localhost".to_owned(),
+            "::1".to_owned(),
+        ],
         max_redirects: 5,
         max_bytes: 1024 * 1024,
+        max_stream_bytes: None,
         timeout: Duration::from_secs(5),
+        idle_timeout: Duration::from_secs(5),
         allowed_ports: ports.to_vec(),
         allow_loopback_for_tests: true,
     }

@@ -1,6 +1,8 @@
 use super::*;
 use crate::frame::{FLAG_END, Frame, FrameType, read_frame};
-use crate::protocol::{AuthKind, Delivery, HostHello, PROTOCOL_VERSION, PluginError, PluginHello};
+use crate::protocol::{
+    AuthKind, Capability, Delivery, HostHello, PROTOCOL_VERSION, PluginError, PluginHello,
+};
 use serde_json::json;
 use std::collections::VecDeque;
 use std::io::Cursor;
@@ -80,7 +82,7 @@ impl ProviderHandler for TestHandler {
             plugin_version: "0.1.0".to_owned(),
             auth_kind: AuthKind::None,
             deliveries: vec![Delivery::Bytes],
-            capabilities: vec!["read".to_owned()],
+            capabilities: vec![Capability::Read],
             fetch_hosts: vec![],
         }
     }

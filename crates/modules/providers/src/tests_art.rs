@@ -327,8 +327,10 @@ fn remote_art_enforces_account_on_miss_resizes_and_serves_cached_hits_to_other_u
         max_redirects: 2,
         max_bytes: 2 * 1024 * 1024,
         timeout: Duration::from_secs(5),
+        idle_timeout: Duration::from_secs(5),
         allowed_ports: vec![port],
         allow_loopback_for_tests: true,
+        ..FetchPolicy::default()
     });
 
     TokioRuntime::block_on(async move {

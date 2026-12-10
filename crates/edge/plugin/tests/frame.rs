@@ -49,20 +49,20 @@ fn golden_host_hello_frame_matches_exact_wire_bytes() {
 
 #[test]
 fn golden_plugin_hello_decodes_into_kernel_provider_descriptor() {
-    let payload = br#"TPV1{"protocol":1,"provider_id":"sc","display_name":"SoundCloud","plugin_version":"1.2.3","auth_kind":"oauth_pkce","deliveries":["bytes","timed"],"capabilities":["search","fetch","collections","locate"],"fetch_hosts":["cf-media.sndcdn.com"]}"#;
+    let payload = br#"TPV1{"protocol":1,"provider_id":"alpha","display_name":"Fixture Alpha","plugin_version":"1.2.3","auth_kind":"oauth_pkce","deliveries":["bytes","timed"],"capabilities":["search","fetch","collections","locate"],"fetch_hosts":["cdn.fixture.invalid"]}"#;
     let hdr = make_header(u32::try_from(payload.len()).unwrap(), 0x01, 0x00, 0, 0);
     let frame = decode_frame(hdr, payload.to_vec()).unwrap();
     let hello = PluginHello::decode(&frame.payload).unwrap();
     let desc = hello.to_descriptor().unwrap();
 
-    assert_eq!(desc.id.as_str(), "sc");
-    assert_eq!(desc.display_name, "SoundCloud");
+    assert_eq!(desc.id.as_str(), "alpha");
+    assert_eq!(desc.display_name, "Fixture Alpha");
     assert_eq!(desc.version, "1.2.3");
     assert_eq!(desc.auth_kind, ProviderAuthKind::OAuthPkce);
     assert_eq!(desc.deliveries, vec![Delivery::Bytes, Delivery::Timed]);
     assert!(desc.supports_search);
     assert!(desc.supports_collections);
-    assert_eq!(hello.fetch_hosts, vec!["cf-media.sndcdn.com"]);
+    assert_eq!(hello.fetch_hosts, vec!["cdn.fixture.invalid"]);
 }
 
 #[test]

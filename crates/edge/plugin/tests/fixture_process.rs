@@ -3,10 +3,11 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use timbre_edge_plugin::checksum::{Sha256Pin, hash_file_sync};
-use timbre_edge_plugin::failures::TIMEOUT;
+use timbre_edge_plugin::failures::{RPC_ERROR, TIMEOUT};
 use timbre_edge_plugin::rpc::{CredentialsCallback, PluginAccount};
 use timbre_edge_plugin::supervisor::{PluginClient, PluginConfig, PluginSupervisor};
 use timbre_kernel::providers::ProviderHealth;
@@ -29,25 +30,23 @@ fn fixture_binary() -> Result<PathBuf, String> {
                 .join("target")
                 .join("debug")
                 .join(exe);
-            if !bin.is_file() {
-                let manifest = root.join("plugin-sdk").join("Cargo.toml");
-                let manifest_str = manifest
-                    .to_str()
-                    .ok_or_else(|| "non-utf8 plugin-sdk manifest path".to_owned())?;
-                let status = Command::new(env!("CARGO"))
-                    .args([
-                        "build",
-                        "--manifest-path",
-                        manifest_str,
-                        "--bin",
-                        "provider-fixture",
-                        "--locked",
-                    ])
-                    .status()
-                    .map_err(|e| format!("spawn cargo build: {e}"))?;
-                if !status.success() {
-                    return Err("building provider-fixture failed".to_owned());
-                }
+            let manifest = root.join("plugin-sdk").join("Cargo.toml");
+            let manifest_str = manifest
+                .to_str()
+                .ok_or_else(|| "non-utf8 plugin-sdk manifest path".to_owned())?;
+            let status = Command::new(env!("CARGO"))
+                .args([
+                    "build",
+                    "--manifest-path",
+                    manifest_str,
+                    "--bin",
+                    "provider-fixture",
+                    "--locked",
+                ])
+                .status()
+                .map_err(|e| format!("spawn cargo build: {e}"))?;
+            if !status.success() {
+                return Err("building provider-fixture failed".to_owned());
             }
             Ok(bin)
         })
@@ -98,6 +97,8 @@ async fn start_fixture(
     let (ctx, sink, kernel) = test_ctx();
     let mut cfg = PluginConfig::new(binary, pin);
     cfg.expected_provider_id = Some("fixture".to_owned());
+    cfg.env
+        .push(("TIMBRE_FIXTURE_EXPLICIT".to_owned(), "present".to_owned()));
     cfg.backoff_base = Duration::from_millis(50);
     cfg.backoff_max = Duration::from_millis(200);
     cfg.credentials_hook = hook;
@@ -117,6 +118,71 @@ async fn start_fixture(
     Ok((client, sink, kernel))
 }
 
+async fn assert_env_isolation_and_error_status(client: &PluginClient) -> Result<(), String> {
+    if std::env::var_os("CARGO_MANIFEST_DIR").is_none() {
+        return Err("CARGO_MANIFEST_DIR missing in test host".to_owned());
+    }
+    for (name, expected) in [
+        ("CARGO_MANIFEST_DIR", false),
+        ("PATH", true),
+        ("TIMBRE_FIXTURE_EXPLICIT", true),
+    ] {
+        let res = client
+            .call(
+                "env.has",
+                None,
+                serde_json::json!({ "name": name }),
+                Duration::from_secs(3),
+            )
+            .await
+            .map_err(|e| format!("env.has({name}) failed: {}", e.code().as_str()))?;
+        let actual = res.get("present").and_then(serde_json::Value::as_bool);
+        if actual != Some(expected) {
+            return Err(format!(
+                "env var {name}: expected {expected}, got {actual:?}"
+            ));
+        }
+    }
+
+    let Err(not_found) = client
+        .call(
+            "locate",
+            None,
+            serde_json::json!({ "native": "does-not-exist" }),
+            Duration::from_secs(3),
+        )
+        .await
+    else {
+        return Err("expected locate to fail with not_found".to_owned());
+    };
+    if not_found.code() != RPC_ERROR || not_found.status() != 404 {
+        return Err(format!(
+            "expected 404 RPC_ERROR, got {} / {}",
+            not_found.code().as_str(),
+            not_found.status()
+        ));
+    }
+    let Err(bad_op) = client
+        .call(
+            "no_such_op",
+            None,
+            serde_json::json!({}),
+            Duration::from_secs(3),
+        )
+        .await
+    else {
+        return Err("expected unknown op to fail with 400".to_owned());
+    };
+    if bad_op.code() != RPC_ERROR || bad_op.status() != 400 {
+        return Err(format!(
+            "expected 400 RPC_ERROR, got {} / {}",
+            bad_op.code().as_str(),
+            bad_op.status()
+        ));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn real_fixture_binary_passes_rpc_window_timed_and_cancel() {
     let (client, sink, kernel) = start_fixture(None).await.unwrap();
@@ -132,6 +198,11 @@ async fn real_fixture_binary_passes_rpc_window_timed_and_cancel() {
         .await
         .unwrap();
     assert!(search.get("items").and_then(|v| v.as_array()).is_some());
+
+    // 1b. Child env is isolated and PluginError HTTP status propagates cleanly.
+    assert_env_isolation_and_error_status(&client)
+        .await
+        .unwrap();
 
     // 2. Streaming Bytes read > 256 KiB exercises WINDOW credit replenishment over real stdio.
     let read_len: usize = 320 * 1024;
@@ -196,19 +267,22 @@ async fn real_fixture_binary_passes_rpc_window_timed_and_cancel() {
 async fn real_fixture_binary_rotates_credentials_and_recovers_from_crash() {
     let rotated = Arc::new(Mutex::new(Vec::<(String, u64)>::new()));
     let rotated_cb = Arc::clone(&rotated);
+    let accept_next = Arc::new(AtomicBool::new(true));
+    let accept_cb = Arc::clone(&accept_next);
     let hook: CredentialsCallback = Arc::new(move |update| {
         let rotated_cb = Arc::clone(&rotated_cb);
+        let accept_cb = Arc::clone(&accept_cb);
         Box::pin(async move {
             rotated_cb
                 .lock()
                 .unwrap()
                 .push((update.account, update.generation));
-            Ok(true)
+            Ok(accept_cb.load(Ordering::SeqCst))
         })
     });
     let (client, _sink, _kernel) = start_fixture(Some(hook)).await.unwrap();
 
-    // 1. Plugin-initiated CREDENTIALS_UPDATED reaches host hook and returns ok.
+    // 1. Plugin-initiated CREDENTIALS_UPDATED receives host CAS accepted=true and accepted=false.
     let account = PluginAccount {
         account: "acct-alice".to_owned(),
         generation: 7,
@@ -217,24 +291,27 @@ async fn real_fixture_binary_rotates_credentials_and_recovers_from_crash() {
     let refresh = client
         .call(
             "account.refresh",
+            Some(account.clone()),
+            serde_json::json!({}),
+            Duration::from_secs(3),
+        )
+        .await
+        .unwrap();
+    assert_eq!(refresh["refreshed"].as_bool(), Some(true));
+    assert_eq!(refresh["accepted"].as_bool(), Some(true));
+    assert_eq!(refresh["generation"].as_u64(), Some(8));
+
+    accept_next.store(false, Ordering::SeqCst);
+    let stale_refresh = client
+        .call(
+            "account.refresh",
             Some(account),
             serde_json::json!({}),
             Duration::from_secs(3),
         )
         .await
         .unwrap();
-    assert_eq!(
-        refresh
-            .get("refreshed")
-            .and_then(serde_json::Value::as_bool),
-        Some(true)
-    );
-    assert_eq!(
-        refresh
-            .get("generation")
-            .and_then(serde_json::Value::as_u64),
-        Some(8)
-    );
+    assert_eq!(stale_refresh["accepted"].as_bool(), Some(false));
     assert!(
         rotated
             .lock()

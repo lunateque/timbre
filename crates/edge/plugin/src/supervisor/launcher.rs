@@ -133,8 +133,46 @@ impl ChildHandle for OsChildHandle {
     }
 }
 
+/// Minimal allowlist of non-secret OS environment variables inherited by
+/// spawned plugin processes after `Command::env_clear()`.
+#[cfg(windows)]
+const ALLOWED_BASE_ENV: &[&str] = &[
+    "PATH",
+    "SYSTEMROOT",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "PATHEXT",
+    "COMSPEC",
+];
+
+/// Minimal allowlist of non-secret OS environment variables inherited by
+/// spawned plugin processes after `Command::env_clear()`.
+#[cfg(not(windows))]
+const ALLOWED_BASE_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+];
+
+/// Collect the minimal non-secret base environment forwarded to plugin
+/// processes so host secrets (such as `TIMBRE_*`) are never inherited.
+pub fn sanitized_base_env() -> Vec<(String, String)> {
+    ALLOWED_BASE_ENV
+        .iter()
+        .filter_map(|&key| std::env::var(key).ok().map(|val| (key.to_owned(), val)))
+        .collect()
+}
+
 /// Production launcher that verifies SHA-256 binary pinning and spawns the
-/// plugin with piped `stdin`/`stdout`/`stderr` and `kill_on_drop(true)`.
+/// plugin with a cleared allowlisted environment, piped `stdin`/`stdout`/`stderr`,
+/// and `kill_on_drop(true)`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CommandLauncher;
 
@@ -147,8 +185,10 @@ impl PluginLauncher for CommandLauncher {
         Box::pin(async move {
             verify_binary_sha256(&binary, &sha256).await?;
             let mut cmd = Command::new(&binary);
-            cmd.args(&args)
+            cmd.env_clear()
+                .envs(sanitized_base_env())
                 .envs(env.iter().map(|(k, v)| (k, v)))
+                .args(&args)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())

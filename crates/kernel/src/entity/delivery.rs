@@ -139,26 +139,26 @@ mod tests {
 
     #[test]
     fn effective_delivery_ranks_sources_and_derives_runtime_unavailability() {
-        let spotify = ProviderId::parse("sp").expect("sp");
-        let soundcloud = ProviderId::parse("sc").expect("sc");
-        let apple = ProviderId::parse("am").expect("am");
+        let alpha = ProviderId::parse("alpha").expect("alpha");
+        let beta = ProviderId::parse("beta").expect("beta");
+        let gamma = ProviderId::parse("gamma").expect("gamma");
 
         let view = AccountView {
             providers: vec![
                 ProviderAccountState {
-                    provider: spotify.clone(),
+                    provider: alpha.clone(),
                     health: ProviderHealth::Ready,
                     linked: false,
                     requires_account: true,
                 },
                 ProviderAccountState {
-                    provider: soundcloud.clone(),
+                    provider: beta.clone(),
                     health: ProviderHealth::Ready,
                     linked: false,
                     requires_account: false,
                 },
                 ProviderAccountState {
-                    provider: apple.clone(),
+                    provider: gamma.clone(),
                     health: ProviderHealth::Ready,
                     linked: true,
                     requires_account: true,
@@ -167,52 +167,52 @@ mod tests {
         };
 
         // Unlinked account requiring auth yields NoAccount.
-        let spotify_only = vec![link(
-            EntitySource::Remote(spotify.clone()),
+        let alpha_only = vec![link(
+            EntitySource::Remote(alpha.clone()),
             Delivery::Bytes,
             LinkOrigin::Origin,
         )];
         assert_eq!(
-            effective_delivery(&spotify_only, &view, false, None),
+            effective_delivery(&alpha_only, &view, false, None),
             Err(Unavailability::NoAccount)
         );
 
         // Public provider (`requires_account = false`) plays without linking.
-        let soundcloud_only = vec![link(
-            EntitySource::Remote(soundcloud.clone()),
+        let beta_only = vec![link(
+            EntitySource::Remote(beta.clone()),
             Delivery::Timed,
             LinkOrigin::Origin,
         )];
         assert_eq!(
-            effective_delivery(&soundcloud_only, &view, false, None),
+            effective_delivery(&beta_only, &view, false, None),
             Ok(Delivery::Timed)
         );
 
         // ClientDrm requires client drm=true; falls back cleanly to DrmUnsupported.
-        let apple_only = vec![link(
-            EntitySource::Remote(apple.clone()),
+        let gamma_only = vec![link(
+            EntitySource::Remote(gamma.clone()),
             Delivery::ClientDrm,
             LinkOrigin::Origin,
         )];
         assert_eq!(
-            effective_delivery(&apple_only, &view, false, None),
+            effective_delivery(&gamma_only, &view, false, None),
             Err(Unavailability::DrmUnsupported)
         );
         assert_eq!(
-            effective_delivery(&apple_only, &view, true, None),
+            effective_delivery(&gamma_only, &view, true, None),
             Ok(Delivery::ClientDrm)
         );
 
         // Local Bytes beats remote Timed and ignores Suggested links.
         let mixed = vec![
             link(
-                EntitySource::Remote(soundcloud),
+                EntitySource::Remote(beta),
                 Delivery::Timed,
                 LinkOrigin::Origin,
             ),
             link(EntitySource::Local, Delivery::Bytes, LinkOrigin::User),
             link(
-                EntitySource::Remote(spotify),
+                EntitySource::Remote(alpha),
                 Delivery::Bytes,
                 LinkOrigin::Suggested,
             ),
@@ -225,7 +225,7 @@ mod tests {
         // Persisted upstream GeoRestricted wins over remote-only sources.
         assert_eq!(
             effective_delivery(
-                &apple_only,
+                &gamma_only,
                 &view,
                 true,
                 Some(Unavailability::GeoRestricted)

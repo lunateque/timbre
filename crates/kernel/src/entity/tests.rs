@@ -2,8 +2,8 @@ use super::*;
 
 #[test]
 fn provider_id_rejects_reserved_and_invalid_names() {
-    assert!(ProviderId::parse("sc").is_ok());
-    assert!(ProviderId::parse("ytm").is_ok());
+    assert!(ProviderId::parse("alpha").is_ok());
+    assert!(ProviderId::parse("beta").is_ok());
     assert!(ProviderId::parse("sub_2").is_ok());
     for bad in [
         "",
@@ -33,11 +33,11 @@ fn entity_ref_round_trips_local_and_remote_wire_forms() {
     assert_eq!(local.encode_wire(), "36732");
 
     let remote =
-        EntityRef::parse_wire(EntityKind::Track, "sp~4uLU6hMCjMI75M1A2tKUQC").expect("remote");
+        EntityRef::parse_wire(EntityKind::Track, "alpha~track_0123456789abcdef").expect("remote");
     assert!(!remote.is_local());
-    assert_eq!(remote.source.as_str(), "sp");
-    assert_eq!(remote.native.as_str(), "4uLU6hMCjMI75M1A2tKUQC");
-    assert_eq!(remote.encode_wire(), "sp~4uLU6hMCjMI75M1A2tKUQC");
+    assert_eq!(remote.source.as_str(), "alpha");
+    assert_eq!(remote.native.as_str(), "track_0123456789abcdef");
+    assert_eq!(remote.encode_wire(), "alpha~track_0123456789abcdef");
 
     for bad in [
         "",
@@ -45,11 +45,11 @@ fn entity_ref_round_trips_local_and_remote_wire_forms() {
         "..",
         "pa~1234",
         "local~123",
-        "sp~",
-        "sp~..",
-        "sp~a/b",
-        "sp~a~b",
-        "sp~a b",
+        "alpha~",
+        "alpha~..",
+        "alpha~a/b",
+        "alpha~a~b",
+        "alpha~a b",
         "tr\n1",
     ] {
         assert!(

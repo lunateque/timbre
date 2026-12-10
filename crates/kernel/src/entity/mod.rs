@@ -56,7 +56,7 @@ impl fmt::Display for InvalidEntityRef {
 impl std::error::Error for InvalidEntityRef {}
 
 /// Validated lowercase identifier of an external music provider (for example
-/// `sc`, `ytm`, `sp`, `ym`, `am`).
+/// `alpha`, `beta`, `fixture`).
 ///
 /// Format: `[a-z][a-z0-9_]{0,15}`, excluding reserved identifiers (`local`,
 /// `pa`, `kernel`, `timbre`, `xtask`).

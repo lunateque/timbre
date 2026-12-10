@@ -249,7 +249,7 @@ async fn verify_fixture_streams_and_unlink(
         .probe_head(ctx, alice, drm_ref.clone(), Vec::new())
         .await
         .expect("head drm");
-    assert!(matches!(h3, StreamHead::ClientDrm(t) if t.scheme == "apple_musickit"));
+    assert!(matches!(h3, StreamHead::ClientDrm(t) if t.scheme == "fixture_cdm"));
 
     let Opened::Bytes(src) = providers
         .open(ctx, alice, t1_ref.clone(), Vec::new(), Duration::ZERO)

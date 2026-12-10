@@ -12,7 +12,7 @@ mod loop_task;
 
 pub use launcher::{
     BoxAsyncRead, BoxAsyncWrite, ChildHandle, CommandLauncher, PluginConfig, PluginLauncher,
-    SpawnedPlugin, backoff_for_attempt,
+    SpawnedPlugin, backoff_for_attempt, sanitized_base_env,
 };
 
 use crate::failures::{CHECKSUM_MISMATCH, PluginFailure};

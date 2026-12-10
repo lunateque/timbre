@@ -210,12 +210,12 @@ fn validate_resolved_addrs_checks_every_record_and_pins_first() {
 
     let pinned = validate_resolved_addrs("ok.example.com", &[public_a, public_b], &policy)
         .expect("all-public DNS response succeeds");
-    assert_eq!(pinned, public_a);
+    assert_eq!(pinned, vec![public_a, public_b]);
 }
 
 #[test]
 fn host_allowlist_matching_rules() {
-    assert!(host_allowed("anything.example.com", &[]));
+    assert!(!host_allowed("anything.example.com", &[]));
 
     let list = vec![
         "api.example.com".to_owned(),
@@ -261,6 +261,7 @@ async fn url_parser_and_policy_block_ssrf_evasions_before_connect() {
         ("https://127.1/", INVALID_URL),
         ("https://0x7f000001/", INVALID_URL),
         ("https://example.com/a\r\nX-Injected: 1", INVALID_URL),
+        ("https://public.example/track", HOST_FORBIDDEN),
     ];
 
     for (url, expected_code) in cases {

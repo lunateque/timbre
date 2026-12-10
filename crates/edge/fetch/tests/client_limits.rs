@@ -5,7 +5,7 @@ mod common;
 
 use std::time::Duration;
 use timbre_edge_fetch::failures::{INVALID_HEADER, RESPONSE_TOO_LARGE, TIMEOUT};
-use timbre_edge_fetch::{FetchRequest, Fetcher, MAX_PLUGIN_HEADER_BYTES};
+use timbre_edge_fetch::{FetchRequest, Fetcher, MAX_PLUGIN_HEADER_BYTES, collect_chunks};
 use timbre_kernel::Secret;
 use timbre_kernel::testing::{json_field, json_string_field};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -172,4 +172,98 @@ async fn fetch_completed_log_and_debug_never_expose_query_or_headers() {
     assert_eq!(json_field(line, "status").as_deref(), Some("200"));
     assert_eq!(json_field(line, "bytes").as_deref(), Some("11"));
     assert!(json_field(line, "elapsed_ms").is_some());
+}
+
+#[tokio::test]
+async fn streaming_fetch_allows_large_active_streams_and_enforces_idle_timeout() {
+    // Active slow-drip chunked server: 4 x 40 B = 160 B (> max_bytes 64) over ~165 ms (> timeout 140 ms).
+    let active_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind active");
+    let active_addr = active_listener.local_addr().expect("active addr");
+    tokio::spawn(async move {
+        for _ in 0..2 {
+            let Ok((mut sock, _)) = active_listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut req_buf = [0_u8; 1024];
+                let _ = sock.read(&mut req_buf).await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+                    .await;
+                let chunk = "a".repeat(40);
+                for idx in 0..4 {
+                    if idx > 0 {
+                        tokio::time::sleep(Duration::from_millis(55)).await;
+                    }
+                    let frame = format!("{:x}\r\n{chunk}\r\n", chunk.len());
+                    if sock.write_all(frame.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    let _ = sock.flush().await;
+                }
+                let _ = sock.write_all(b"0\r\n\r\n").await;
+                let _ = sock.flush().await;
+            });
+        }
+    });
+
+    // Mid-stream stalling server: sends 1 chunk then stalls beyond idle_timeout.
+    let stall_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind stall");
+    let stall_addr = stall_listener.local_addr().expect("stall addr");
+    tokio::spawn(async move {
+        if let Ok((mut sock, _)) = stall_listener.accept().await {
+            let mut req_buf = [0_u8; 1024];
+            let _ = sock.read(&mut req_buf).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n")
+                .await;
+            let _ = sock.flush().await;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+    });
+
+    let (ctx, _logs) = common::test_ctx();
+    let mut policy = common::loopback_policy(&[active_addr.port(), stall_addr.port()]);
+    policy.max_bytes = 64;
+    policy.max_stream_bytes = None;
+    policy.timeout = Duration::from_millis(140);
+    policy.idle_timeout = Duration::from_millis(120);
+    let fetcher = Fetcher::new(policy).expect("fetcher");
+
+    // Streaming `fetch()` exceeds buffered max_bytes and outlives total timeout while chunks flow.
+    let stream_resp = fetcher
+        .fetch(
+            &ctx,
+            FetchRequest::get(format!("http://{active_addr}/radio")),
+        )
+        .await
+        .expect("stream headers ok");
+    let streamed = collect_chunks(stream_resp.body)
+        .await
+        .expect("active stream completes");
+    assert_eq!(streamed.len(), 160);
+
+    // Buffered `fetch_bytes()` still enforces policy.max_bytes.
+    let buffered_err = fetcher
+        .fetch_bytes(
+            &ctx,
+            FetchRequest::get(format!("http://{active_addr}/radio")),
+        )
+        .await
+        .err()
+        .expect("buffered fetch enforces max_bytes");
+    assert_eq!(buffered_err.code(), RESPONSE_TOO_LARGE);
+
+    // Stalled stream fails with TIMEOUT after idle_timeout even after delivering first chunk.
+    let stall_resp = fetcher
+        .fetch(
+            &ctx,
+            FetchRequest::get(format!("http://{stall_addr}/stall")),
+        )
+        .await
+        .expect("stall headers ok");
+    let stall_err = collect_chunks(stall_resp.body)
+        .await
+        .expect_err("stalled stream must time out");
+    assert_eq!(stall_err.code(), TIMEOUT);
 }

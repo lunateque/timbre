@@ -19,8 +19,8 @@ use timbre_kernel::entity::{AccountView, ArtHash, EntityRef, ProviderAccountStat
 use timbre_kernel::identity::UserName;
 use timbre_kernel::page::{Page, PageRequest};
 use timbre_kernel::providers::{
-    AppleSession, FormatPref, LinkCompletion, LinkStart, Opened, ProviderItem, ProviderSearchPage,
-    ProviderStatus, Providers, RemoteArtwork, StreamHead,
+    ClientDrmSession, FormatPref, LinkCompletion, LinkStart, Opened, ProviderItem,
+    ProviderSearchPage, ProviderStatus, Providers, RemoteArtwork, StreamHead,
 };
 use timbre_kernel::signals::ProviderUnlinked;
 use timbre_kernel::{BoxFuture, Ctx, Fallible, Port, log};
@@ -383,10 +383,16 @@ impl Providers for ProvidersService {
         RemoteArt::persist_mapping(ctx, item)
     }
 
-    fn apple_session(&self, _ctx: &Ctx, _user: &UserName) -> BoxFuture<Fallible<AppleSession>> {
+    fn client_drm_session(
+        &self,
+        _ctx: &Ctx,
+        _user: &UserName,
+        _provider: &ProviderId,
+        _scheme: &str,
+    ) -> BoxFuture<Fallible<ClientDrmSession>> {
         Box::pin(async {
             Err(ProvidersFailure::NotSupported(
-                "Apple Music playback sessions are not enabled on this server.",
+                "Client-side DRM playback sessions are not enabled on this server.",
             )
             .boxed())
         })

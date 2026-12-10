@@ -13,8 +13,9 @@ use timbre_edge_plugin::protocol::{
 };
 use timbre_edge_plugin::rpc::ReqEnvelope;
 use timbre_edge_plugin::supervisor::{
-    ChildHandle, PluginConfig, PluginLauncher, PluginSupervisor, SpawnedPlugin,
+    ChildHandle, PluginConfig, PluginLauncher, PluginSupervisor, SpawnedPlugin, sanitized_base_env,
 };
+use timbre_kernel::providers::ProviderHealth;
 use timbre_kernel::testing::Shared;
 use timbre_kernel::{
     BoxFuture, Ctx, Fallible, Format, LogFilter, Logger, Registry, Secret, ThreadRuntime,
@@ -38,8 +39,8 @@ fn test_ctx() -> (Ctx, Shared, Arc<timbre_kernel::Kernel>) {
 fn mock_hello() -> PluginHello {
     PluginHello {
         protocol: 1,
-        provider_id: "sp".to_owned(),
-        display_name: "Spotify".to_owned(),
+        provider_id: "gamma".to_owned(),
+        display_name: "Fixture Gamma".to_owned(),
         plugin_version: "1.0.0".to_owned(),
         auth_kind: WireAuthKind::OauthPkce,
         deliveries: vec![WireDelivery::Bytes],
@@ -164,8 +165,8 @@ async fn cancel_on_timeout_and_drop_tolerates_late_data_and_handles_credentials_
         cred_ack: Arc::clone(&cred_ack),
     });
 
-    let mut cfg = PluginConfig::new("mock-sp", "0".repeat(64));
-    cfg.expected_provider_id = Some("sp".to_owned());
+    let mut cfg = PluginConfig::new("mock-gamma", "0".repeat(64));
+    cfg.expected_provider_id = Some("gamma".to_owned());
     cfg.credentials_hook = Some(Arc::new(move |upd: CredentialsUpdate| {
         let cred_calls_hook = Arc::clone(&cred_calls_hook);
         Box::pin(async move {
@@ -256,4 +257,125 @@ async fn sha256_pinning_verifies_matching_file_and_rejects_mismatch_before_spawn
     assert!(kernel.flush_log());
     assert_ne!(sink.lines_for("plugin.checksum_mismatch").len(), 0);
     assert_ne!(sink.lines_for("plugin.failed").len(), 0);
+}
+
+struct GoAwayLauncher {
+    spawns: Arc<AtomicUsize>,
+    goaway_generations: usize,
+}
+
+impl PluginLauncher for GoAwayLauncher {
+    fn spawn(&self, _config: &PluginConfig) -> BoxFuture<Fallible<SpawnedPlugin>> {
+        let generation = self.spawns.fetch_add(1, Ordering::SeqCst);
+        let goaway_generations = self.goaway_generations;
+        Box::pin(async move {
+            let (host_w, mut plugin_r) = tokio::io::duplex(65_536);
+            let (mut plugin_w, host_r) = tokio::io::duplex(65_536);
+            let task = tokio::spawn(async move {
+                if read_frame(&mut plugin_r).await.ok().flatten().is_none() {
+                    return;
+                }
+                let Ok(hello) = Frame::hello_plugin(&mock_hello()) else {
+                    return;
+                };
+                if write_frame(&mut plugin_w, &hello).await.is_err() {
+                    return;
+                }
+                if generation < goaway_generations {
+                    if let Ok(ga) = Frame::goaway(Some("graceful_recycle")) {
+                        let _ = write_frame(&mut plugin_w, &ga).await;
+                    }
+                    return;
+                }
+                while let Ok(Some(frame)) = read_frame(&mut plugin_r).await {
+                    if frame.frame_type == FrameType::Req
+                        && let Ok(resp) = Frame::resp(
+                            frame.stream_id,
+                            &serde_json::json!({ "generation": generation }),
+                            true,
+                        )
+                    {
+                        let _ = write_frame(&mut plugin_w, &resp).await;
+                    } else if frame.frame_type == FrameType::GoAway {
+                        break;
+                    }
+                }
+            });
+            Ok(SpawnedPlugin {
+                stdin: Box::new(host_w),
+                stdout: Box::new(host_r),
+                stderr: None,
+                child: Box::new(MockChild(task)),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn repeated_plugin_goaway_restarts_cleanly_without_tripping_circuit_breaker() {
+    let (ctx, sink, kernel) = test_ctx();
+    let spawns = Arc::new(AtomicUsize::new(0));
+    let launcher = Arc::new(GoAwayLauncher {
+        spawns: Arc::clone(&spawns),
+        goaway_generations: 5,
+    });
+
+    let mut cfg = PluginConfig::new("mock-goaway", "0".repeat(64));
+    cfg.expected_provider_id = Some("gamma".to_owned());
+    cfg.ping_interval = Duration::from_secs(5);
+    cfg.max_crashes_in_window = 2;
+
+    let client = PluginSupervisor::start_with_launcher(ctx, cfg, launcher)
+        .await
+        .unwrap();
+
+    // Wait until all 5 graceful GOAWAY cycles complete and generation 5 is Ready.
+    let settled = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            assert_ne!(
+                client.health(),
+                ProviderHealth::Failed,
+                "GOAWAY must never trip the crash circuit breaker"
+            );
+            if spawns.load(Ordering::SeqCst) >= 6 && client.health() == ProviderHealth::Ready {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(settled.is_ok(), "timed out waiting for GOAWAY respawns");
+
+    let reply = client
+        .call("probe", None, serde_json::json!({}), Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(reply, serde_json::json!({ "generation": 5 }));
+    assert_eq!(client.health(), ProviderHealth::Ready);
+
+    client.shutdown().await;
+    assert!(kernel.flush_log());
+    assert_eq!(sink.lines_for("plugin.failed").len(), 0);
+    assert!(sink.lines_for("plugin.goaway_received").len() >= 5);
+}
+
+#[test]
+fn sanitized_base_env_strips_non_allowlisted_host_variables() {
+    assert!(
+        std::env::var("CARGO_MANIFEST_DIR").is_ok(),
+        "test runner sets CARGO_MANIFEST_DIR"
+    );
+    let base = sanitized_base_env();
+    assert!(
+        !base
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("CARGO_MANIFEST_DIR")),
+        "sanitized env must not inherit CARGO_MANIFEST_DIR"
+    );
+    assert!(
+        !base
+            .iter()
+            .any(|(k, _)| k.to_ascii_uppercase().starts_with("TIMBRE_")),
+        "sanitized env must never inherit TIMBRE_* secrets"
+    );
 }

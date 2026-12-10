@@ -11,15 +11,15 @@ pub const MAX_INLINE_ARTISTS: usize = 16;
 /// How a linked source delivers playable audio.
 ///
 /// Delivery is a property of each [`SourceLinkInfo`], never a single scalar on
-/// an entity: linking a local FLAC onto an Apple Music entity upgrades that
+/// an entity: linking a local FLAC onto a DRM-backed entity upgrades that
 /// user's effective delivery from [`Delivery::ClientDrm`] to [`Delivery::Bytes`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Delivery {
-    /// Random-access byte stream (local files, progressive HTTP, `librespot`).
+    /// Random-access byte stream (local files, progressive HTTP, plugin read).
     Bytes,
     /// Time-seekable stream (`offset_ms` -> `X-Timbre-Start-Ms`, HLS, radio).
     Timed,
-    /// Client-side CDM playback (for example Apple Music via `MusicKit` JS).
+    /// Client-side CDM playback negotiated via [`ClientDrmTicket`](crate::providers::ClientDrmTicket).
     ClientDrm,
 }
 

@@ -82,8 +82,8 @@ pub trait Entities: Port {
     ) -> BoxFuture<Fallible<Vec<String>>>;
 
     /// Attach or update a linked source on an existing canonical entity (for
-    /// example linking a newly downloaded local FLAC onto an existing `ytm~...`
-    /// or `sp~...` entity without rewriting playlists or play history).
+    /// example linking a newly downloaded local FLAC onto an existing `alpha~...`
+    /// or `beta~...` entity without rewriting playlists or play history).
     ///
     /// # Errors
     /// Returns a failure when `link.canonical_id` does not exist or storage fails.
