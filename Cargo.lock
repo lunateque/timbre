@@ -2025,6 +2025,7 @@ dependencies = [
  "timbre-edge-api",
  "timbre-edge-config",
  "timbre-edge-crypto",
+ "timbre-edge-fetch",
  "timbre-edge-http",
  "timbre-edge-runtime",
  "timbre-edge-sqlite",

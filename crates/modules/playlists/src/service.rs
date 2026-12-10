@@ -5,96 +5,44 @@ use crate::config::shared_db;
 use crate::edits;
 use crate::failures::PlaylistsFailure;
 use crate::log_events;
+use crate::scope::{self, ResolvedTracks, can_see_remote, is_remote_id};
 use crate::store::{self, NewPlaylist, PlaylistRow};
 use crate::validate::{
     check_actor, check_comment, check_name, check_playlist_id, check_track_id, new_playlist_id,
     stored_owner,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::BTreeSet;
 use std::time::Duration;
-use timbre_kernel::catalog::Catalog;
 use timbre_kernel::clock::{from_unix_millis, now_unix_millis};
 use timbre_kernel::identity::UserName;
-use timbre_kernel::page::{MAX_PAGE_LIMIT, Page, PageRequest, Window};
+use timbre_kernel::page::{Page, PageRequest, Window};
 use timbre_kernel::playlists::{
     CreatePlaylist, PlaylistDetail, PlaylistSummary, PlaylistSyncPage, Playlists, UpdatePlaylist,
 };
 use timbre_kernel::{Ctx, Fallible, SyncCursor, log};
 
-/// Resolve track durations for `ids` via lightweight `Catalog::track_durations`,
-/// or return `None` when no `Catalog` is registered.
-pub(crate) fn catalog_durations(
-    ctx: &Ctx,
-    ids: &[&str],
-) -> Fallible<Option<HashMap<String, Duration>>> {
-    let Some(catalog) = ctx.ports().get::<dyn Catalog>() else {
-        return Ok(None);
-    };
-    let mut unique: Vec<&str> = Vec::with_capacity(ids.len());
-    let mut seen: HashSet<&str> = HashSet::with_capacity(ids.len());
-    for &id in ids {
-        if seen.insert(id) {
-            unique.push(id);
-        }
-    }
-    let mut durations = HashMap::with_capacity(unique.len());
-    for chunk in unique.chunks(MAX_PAGE_LIMIT) {
-        for (id, dur) in catalog.track_durations(ctx, chunk)? {
-            durations.insert(id, dur);
-        }
-    }
-    Ok(Some(durations))
-}
-
-/// Compute `(song_count, duration)` from deduplicated `(track_id, count)` rows.
+/// Compute visible `(song_count, duration)` for one playlist row.
 pub(crate) fn summary_from_counts(
     ctx: &Ctx,
+    actor: &UserName,
+    owner: &str,
     counts: &[(String, u64)],
 ) -> Fallible<(u64, Duration)> {
     let refs: Vec<&str> = counts.iter().map(|(id, _)| id.as_str()).collect();
-    let Some(map) = catalog_durations(ctx, &refs)? else {
-        let total = counts
-            .iter()
-            .fold(0u64, |acc, (_, c)| acc.saturating_add(*c));
-        return Ok((total, Duration::ZERO));
-    };
-    Ok(tally_counts(counts, &map))
+    let (resolved, allow_remote) = ResolvedTracks::resolve_single(ctx, actor, owner, &refs)?;
+    Ok(resolved.tally(counts, allow_remote))
 }
 
-pub(crate) fn tally_counts(
-    counts: &[(String, u64)],
-    map: &HashMap<String, Duration>,
-) -> (u64, Duration) {
-    let mut live_count = 0u64;
-    let mut total = Duration::ZERO;
-    for (id, occurrences) in counts {
-        if let Some(&dur) = map.get(id) {
-            live_count = live_count.saturating_add(*occurrences);
-            let repeats = u32::try_from(*occurrences).unwrap_or(u32::MAX);
-            total = total.saturating_add(dur.saturating_mul(repeats));
-        }
-    }
-    (live_count, total)
-}
-
-/// Filter `raw_entries` against the catalog when present, returning the
-/// visible track list, live count and combined duration.
-fn visible_entries(ctx: &Ctx, raw_entries: Vec<String>) -> Fallible<(Vec<String>, u64, Duration)> {
+/// Filter `raw_entries` in `actor`'s scope for a playlist owned by `owner`.
+fn visible_entries(
+    ctx: &Ctx,
+    actor: &UserName,
+    owner: &str,
+    raw_entries: Vec<String>,
+) -> Fallible<(Vec<String>, u64, Duration)> {
     let refs: Vec<&str> = raw_entries.iter().map(String::as_str).collect();
-    let Some(durations) = catalog_durations(ctx, &refs)? else {
-        let count = u64::try_from(raw_entries.len()).unwrap_or(u64::MAX);
-        return Ok((raw_entries, count, Duration::ZERO));
-    };
-    let mut kept = Vec::with_capacity(raw_entries.len());
-    let mut total = Duration::ZERO;
-    for id in raw_entries {
-        if let Some(&dur) = durations.get(&id) {
-            total = total.saturating_add(dur);
-            kept.push(id);
-        }
-    }
-    let count = u64::try_from(kept.len()).unwrap_or(u64::MAX);
-    Ok((kept, count, total))
+    let (resolved, allow_remote) = ResolvedTracks::resolve_single(ctx, actor, owner, &refs)?;
+    Ok(resolved.filter_entries(raw_entries, allow_remote))
 }
 
 pub(crate) fn to_summary(
@@ -159,22 +107,26 @@ impl Playlists for PlaylistsModule {
                 }
                 Ok((rows, more, counts))
             })?;
-        // Collect borrowed `&str` refs across the page without cloning Strings.
-        let flat_refs: Vec<&str> = counts_by_list
-            .iter()
-            .flat_map(|list| list.iter().map(|(id, _)| id.as_str()))
-            .collect();
-        let durations = catalog_durations(ctx, &flat_refs)?;
+        // Batch local ids across the page and remote ids strictly for rows owned by `actor`.
+        let mut local_refs = Vec::new();
+        let mut remote_refs = Vec::new();
+        for (row, counts) in rows.iter().zip(&counts_by_list) {
+            let allow_remote = can_see_remote(ctx, &row.owner, actor);
+            for (id, _) in counts {
+                if is_remote_id(id) {
+                    if allow_remote {
+                        remote_refs.push(id.as_str());
+                    }
+                } else {
+                    local_refs.push(id.as_str());
+                }
+            }
+        }
+        let resolved = ResolvedTracks::resolve(ctx, actor, &local_refs, &remote_refs)?;
         let mut summaries = Vec::with_capacity(rows.len());
         for (row, counts) in rows.into_iter().zip(counts_by_list) {
-            let (count, duration) = if let Some(ref map) = durations {
-                tally_counts(&counts, map)
-            } else {
-                let total = counts
-                    .iter()
-                    .fold(0u64, |acc, (_, c)| acc.saturating_add(*c));
-                (total, Duration::ZERO)
-            };
+            let allow_remote = can_see_remote(ctx, &row.owner, actor);
+            let (count, duration) = resolved.tally(&counts, allow_remote);
             match to_summary(row, count, duration) {
                 Ok(summary) => summaries.push(summary),
                 Err(failure) if failure.code() == crate::failures::STORED_OWNER_INVALID => {
@@ -206,7 +158,7 @@ impl Playlists for PlaylistsModule {
             let tracks = store::entries_of(sql, &row.id)?;
             Ok((row, tracks))
         })?;
-        let (kept, song_count, duration) = visible_entries(ctx, raw_entries)?;
+        let (kept, song_count, duration) = visible_entries(ctx, actor, &row.owner, raw_entries)?;
         let page_slice: Vec<String> = kept
             .into_iter()
             .skip(win.offset())
@@ -236,6 +188,7 @@ impl Playlists for PlaylistsModule {
         }
         for &track in input.tracks {
             check_track_id(track)?;
+            scope::validate_write_track(ctx, track)?;
         }
         let id = new_playlist_id()?;
         let now = now_unix_millis();
@@ -256,7 +209,7 @@ impl Playlists for PlaylistsModule {
             )
         })?;
         let raw_entries: Vec<String> = input.tracks.iter().map(|&s| s.to_owned()).collect();
-        let (_, song_count, duration) = visible_entries(ctx, raw_entries)?;
+        let (_, song_count, duration) = visible_entries(ctx, actor, actor.as_str(), raw_entries)?;
         log!(
             ctx,
             info,
@@ -316,5 +269,26 @@ impl Playlists for PlaylistsModule {
         limit: usize,
     ) -> Fallible<PlaylistSyncPage> {
         crate::sync_read::sync_since(ctx, actor, cursor, limit)
+    }
+
+    fn referenced_tracks(
+        &self,
+        ctx: &Ctx,
+        owner: &UserName,
+        candidates: &[&str],
+    ) -> Fallible<Vec<String>> {
+        check_actor(ctx, owner)?;
+        Window::check_limit(candidates.len())?;
+        let mut set = BTreeSet::new();
+        for &id in candidates {
+            set.insert(check_track_id(id)?);
+        }
+        if set.is_empty() {
+            return Ok(Vec::new());
+        }
+        let unique: Vec<&str> = set.into_iter().collect();
+        shared_db(ctx)?
+            .get(ctx)?
+            .read_transaction(|sql| store::referenced_tracks(sql, owner, &unique))
     }
 }

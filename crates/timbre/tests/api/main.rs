@@ -12,10 +12,12 @@ use timbre_kernel::activity::Activity;
 use timbre_kernel::artwork::Artwork;
 use timbre_kernel::catalog::Catalog;
 use timbre_kernel::directory::{DeviceControl, Directory};
+use timbre_kernel::entities::Entities;
 use timbre_kernel::folders::Folders;
 use timbre_kernel::http::Method;
 use timbre_kernel::media::Media;
 use timbre_kernel::playlists::Playlists;
+use timbre_kernel::providers::{Providers, RemoteArtwork};
 
 #[test]
 fn full_stack_native_api_and_removability_tolerance() {
@@ -33,6 +35,9 @@ fn full_stack_native_api_and_removability_tolerance() {
     let has_activity = ctx.ports().get::<dyn Activity>().is_some();
     let has_dir = ctx.ports().get::<dyn Directory>().is_some();
     let has_dev_ctl = ctx.ports().get::<dyn DeviceControl>().is_some();
+    let has_providers = ctx.ports().get::<dyn Providers>().is_some();
+    let has_remote_art = ctx.ports().get::<dyn RemoteArtwork>().is_some();
+    let has_entities = ctx.ports().get::<dyn Entities>().is_some();
 
     let (st, cap) = stack.json(Method::Get, "/api/v1/capabilities", &[], &[], &[]);
     assert_eq!(st, 200);
@@ -51,6 +56,9 @@ fn full_stack_native_api_and_removability_tolerance() {
     assert_eq!(mods.contains(&"activity"), has_activity);
     assert_eq!(mods.contains(&"directory"), has_dir);
     assert_eq!(mods.contains(&"device_control"), has_dev_ctl);
+    assert_eq!(mods.contains(&"providers"), has_providers);
+    assert_eq!(mods.contains(&"remote_artwork"), has_remote_art);
+    assert_eq!(mods.contains(&"entities"), has_entities);
 
     let (Some(alice_key), Some(bob_key)) = (stack.alice_key.as_deref(), stack.bob_key.as_deref())
     else {

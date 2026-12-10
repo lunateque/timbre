@@ -3,6 +3,7 @@
 use crate::config::Settings;
 use crate::failures::ApiFailure;
 use crate::log_events::REQUEST_FAILED;
+use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use timbre_edge_api::envelope;
@@ -10,7 +11,7 @@ use timbre_edge_api::failures::WireError;
 use timbre_kernel::http::{Request, Response};
 use timbre_kernel::identity::UserName;
 use timbre_kernel::text::clean_label;
-use timbre_kernel::{BoxFuture, Ctx, Cursor, Failure, Fallible, Port, log};
+use timbre_kernel::{BoxFuture, Ctx, Cursor, Failure, Fallible, IdScope, Port, log};
 
 /// Maximum concurrent cover-art operations before fast-failing with `503 api.busy`.
 const MAX_CONCURRENT_ART: usize = 8;
@@ -168,6 +169,50 @@ impl From<Box<dyn Failure>> for ApiError {
     }
 }
 
+/// Parse `X-Timbre-Capabilities` and attach [`IdScope::Federated`] when the
+/// client advertises `entities=1`; otherwise leave the default [`IdScope::LocalOnly`].
+pub(crate) fn scoped_ctx(ctx: &Ctx, req: &Request) -> Ctx {
+    let federated = req
+        .headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("x-timbre-capabilities"))
+        .filter_map(|(_, val)| std::str::from_utf8(val).ok())
+        .flat_map(|text| text.split([',', ';']))
+        .map(str::trim)
+        .any(|token| token.eq_ignore_ascii_case("entities=1"));
+    if federated {
+        ctx.with_id_scope(IdScope::Federated)
+    } else {
+        ctx.clone()
+    }
+}
+
+/// Append `X-Timbre-Capabilities` to the response's `Vary` header so caches
+/// never conflate `LocalOnly` and `Federated` representations.
+pub(crate) fn with_vary_capabilities(mut resp: Response) -> Response {
+    const TOKEN: &str = "X-Timbre-Capabilities";
+    if let Some((_, value)) = resp
+        .headers
+        .iter_mut()
+        .find(|(name, _)| name.eq_ignore_ascii_case("vary"))
+    {
+        let already = std::str::from_utf8(value).is_ok_and(|text| {
+            text.split(',')
+                .map(str::trim)
+                .any(|part| part.eq_ignore_ascii_case(TOKEN))
+        });
+        if !already {
+            if !value.is_empty() {
+                value.extend_from_slice(b", ");
+            }
+            value.extend_from_slice(TOKEN.as_bytes());
+        }
+        resp
+    } else {
+        resp.with_header("vary", TOKEN.as_bytes())
+    }
+}
+
 /// Run blocking domain work and render its [`Response`] or JSON error envelope.
 pub(crate) fn blocking_response<F>(ctx: Ctx, req: Request, work: F) -> BoxFuture<Fallible<Response>>
 where
@@ -181,4 +226,70 @@ where
             Err(panic_failure) => Ok(from_failure(&ctx, &*panic_failure)),
         }
     })
+}
+
+/// Run blocking domain work with `X-Timbre-Capabilities` applied to [`Ctx`],
+/// optionally marking the response with `Vary: X-Timbre-Capabilities`.
+pub(crate) fn scoped_blocking_response<F>(
+    ctx: Ctx,
+    req: Request,
+    vary: bool,
+    work: F,
+) -> BoxFuture<Fallible<Response>>
+where
+    F: FnOnce(&Ctx, &Request) -> Result<Response, ApiError> + Send + 'static,
+{
+    Box::pin(async move {
+        let scoped = scoped_ctx(&ctx, &req);
+        let work_ctx = scoped.clone();
+        let resp = match scoped.blocking(move || work(&work_ctx, &req)).await {
+            Ok(Ok(response)) => response,
+            Ok(Err(err)) => err.into_response(&scoped),
+            Err(panic_failure) => from_failure(&scoped, &*panic_failure),
+        };
+        Ok(if vary {
+            with_vary_capabilities(resp)
+        } else {
+            resp
+        })
+    })
+}
+
+/// Run async domain work (such as pre-write entity materialization followed by
+/// blocking storage writes) with `X-Timbre-Capabilities` applied to [`Ctx`].
+pub(crate) fn async_scoped_response<F, Fut>(
+    ctx: Ctx,
+    req: Request,
+    vary: bool,
+    work: F,
+) -> BoxFuture<Fallible<Response>>
+where
+    F: FnOnce(Ctx, Request) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<Response, ApiError>> + Send + 'static,
+{
+    Box::pin(async move {
+        let scoped = scoped_ctx(&ctx, &req);
+        let resp = match work(scoped.clone(), req).await {
+            Ok(response) => response,
+            Err(err) => err.into_response(&scoped),
+        };
+        Ok(if vary {
+            with_vary_capabilities(resp)
+        } else {
+            resp
+        })
+    })
+}
+
+/// Await blocking storage work from inside an async handler, converting task
+/// failures into [`ApiError`].
+pub(crate) async fn run_blocking<F, T>(ctx: &Ctx, work: F) -> Result<T, ApiError>
+where
+    F: FnOnce() -> Result<T, ApiError> + Send + 'static,
+    T: Send + 'static,
+{
+    match ctx.blocking(work).await {
+        Ok(result) => result,
+        Err(panic_failure) => Err(ApiError::Domain(panic_failure)),
+    }
 }

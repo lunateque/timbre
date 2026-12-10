@@ -215,9 +215,29 @@ fn spawn_art_server(png: Vec<u8>) -> (u16, Arc<AtomicUsize>, Arc<AtomicBool>) {
         while !stop_t.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                    let mut buf = [0_u8; 1024];
-                    let _ = stream.read(&mut buf);
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                    let mut buf = [0_u8; 2048];
+                    let mut filled = 0usize;
+                    while let Some(dst) = buf.get_mut(filled..) {
+                        if dst.is_empty() {
+                            break;
+                        }
+                        let Ok(n) = stream.read(dst) else {
+                            break;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        filled += n;
+                        if buf
+                            .get(..filled)
+                            .is_some_and(|head| head.windows(4).any(|w| w == b"\r\n\r\n"))
+                        {
+                            break;
+                        }
+                    }
                     hits_t.fetch_add(1, Ordering::SeqCst);
                     let header = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -225,6 +245,7 @@ fn spawn_art_server(png: Vec<u8>) -> (u16, Arc<AtomicUsize>, Arc<AtomicBool>) {
                     );
                     let _ = stream.write_all(header.as_bytes());
                     let _ = stream.write_all(&png);
+                    let _ = stream.flush();
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(10));

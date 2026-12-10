@@ -1,6 +1,10 @@
 //! Playlist CRUD and optimistic-concurrency PATCH endpoints.
 
-use crate::support::{ApiError, actor, blocking_response, cursor_for_offset, path_param};
+use crate::entities::materialize_remote_ids;
+use crate::support::{
+    ApiError, actor, async_scoped_response, cursor_for_offset, path_param, run_blocking,
+    scoped_blocking_response,
+};
 use timbre_edge_api::convert::{page_wire, playlist_summary_wire};
 use timbre_edge_api::envelope::{PatchField, json_created, json_ok, no_content, parse_json_body};
 use timbre_edge_api::model_activity::{
@@ -8,6 +12,7 @@ use timbre_edge_api::model_activity::{
 };
 use timbre_edge_api::params;
 use timbre_edge_api::time::from_unix_ms;
+use timbre_kernel::entity::{EntityKind, Retention};
 use timbre_kernel::http::{Request, Response};
 use timbre_kernel::identity::UserName;
 use timbre_kernel::playlists::{CreatePlaylist, Playlists, UpdatePlaylist};
@@ -15,7 +20,7 @@ use timbre_kernel::{BoxFuture, Ctx, Fallible, MAX_PAGE_LIMIT, PageRequest};
 
 /// `GET /api/v1/playlists`.
 pub(crate) fn list(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
-    blocking_response(ctx, req, |ctx, req| {
+    scoped_blocking_response(ctx, req, true, |ctx, req| {
         let user = actor(ctx)?;
         let playlists = ctx
             .ports()
@@ -50,31 +55,37 @@ pub(crate) fn list(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
 
 /// `POST /api/v1/playlists`.
 pub(crate) fn create(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
-    blocking_response(ctx, req, |ctx, req| {
-        let user = actor(ctx)?;
+    async_scoped_response(ctx, req, false, |ctx, req| async move {
+        let user = actor(&ctx)?;
         let playlists = ctx
             .ports()
             .get::<dyn Playlists>()
             .ok_or_else(|| ApiError::unavailable("Playlists service is not available."))?;
-        let body: CreatePlaylistRequest = parse_json_body(req)?;
-        let tracks: Vec<&str> = body.track_ids.iter().map(String::as_str).collect();
-        let created = playlists.create(
-            ctx,
-            &user,
-            &CreatePlaylist {
-                name: &body.name,
-                comment: body.comment.as_deref(),
-                public: body.public,
-                tracks: &tracks,
-            },
-        )?;
-        Ok(json_created(&playlist_summary_wire(created)))
+        let body: CreatePlaylistRequest = parse_json_body(&req)?;
+        let refs: Vec<&str> = body.track_ids.iter().map(String::as_str).collect();
+        materialize_remote_ids(&ctx, &user, EntityKind::Track, &refs, Retention::Durable).await?;
+        let work_ctx = ctx.clone();
+        run_blocking(&ctx, move || {
+            let tracks: Vec<&str> = body.track_ids.iter().map(String::as_str).collect();
+            let created = playlists.create(
+                &work_ctx,
+                &user,
+                &CreatePlaylist {
+                    name: &body.name,
+                    comment: body.comment.as_deref(),
+                    public: body.public,
+                    tracks: &tracks,
+                },
+            )?;
+            Ok(json_created(&playlist_summary_wire(created)))
+        })
+        .await
     })
 }
 
 /// `GET /api/v1/playlists/{id}`.
 pub(crate) fn get(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
-    blocking_response(ctx, req, |ctx, req| {
+    scoped_blocking_response(ctx, req, true, |ctx, req| {
         let user = actor(ctx)?;
         let playlists = ctx
             .ports()
@@ -101,14 +112,14 @@ pub(crate) fn get(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
 
 /// `PATCH /api/v1/playlists/{id}`.
 pub(crate) fn update(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
-    blocking_response(ctx, req, |ctx, req| {
-        let user = actor(ctx)?;
+    async_scoped_response(ctx, req, false, |ctx, req| async move {
+        let user = actor(&ctx)?;
         let playlists = ctx
             .ports()
             .get::<dyn Playlists>()
             .ok_or_else(|| ApiError::unavailable("Playlists service is not available."))?;
-        let id = path_param(req, "id")?;
-        let body: UpdatePlaylistRequest = parse_json_body(req)?;
+        let id = path_param(&req, "id")?.to_owned();
+        let body: UpdatePlaylistRequest = parse_json_body(&req)?;
         if body.replace_track_ids.is_some()
             && (body.add_track_ids.is_some() || body.remove_indices.is_some())
         {
@@ -116,47 +127,66 @@ pub(crate) fn update(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
                 "Field `replace_track_ids` cannot be combined with `add_track_ids` or `remove_indices`.",
             ));
         }
-        let comment = match &body.comment {
-            PatchField::Unchanged => None,
-            PatchField::Clear => Some(None),
-            PatchField::Set(text) => Some(Some(text.as_str())),
-        };
-        let replace_refs: Option<Vec<&str>> = body
-            .replace_track_ids
-            .as_ref()
-            .map(|list| list.iter().map(String::as_str).collect());
-        let add_refs: Vec<&str> = body
-            .add_track_ids
-            .as_ref()
-            .map_or_default(|list| list.iter().map(String::as_str).collect());
-        let remove_indices = body.remove_indices.as_deref().unwrap_or(&[]);
         let expected_updated_at = match body.expected_updated_at_ms {
             Some(ms) => Some(from_unix_ms(ms).ok_or_else(|| {
                 ApiError::invalid_param("Invalid `expected_updated_at_ms` timestamp.")
             })?),
             None => None,
         };
-        let updated = playlists.update(
-            ctx,
-            &user,
-            id,
-            &UpdatePlaylist {
-                name: body.name.as_deref(),
-                comment,
-                public: body.public,
-                replace_tracks: replace_refs.as_deref(),
-                add_tracks: &add_refs,
-                remove_indices,
-                expected_updated_at,
-            },
-        )?;
-        Ok(json_ok(&playlist_summary_wire(updated)))
+        let to_materialize: Vec<&str> = body
+            .replace_track_ids
+            .as_deref()
+            .or(body.add_track_ids.as_deref())
+            .map_or_default(|list| list.iter().map(String::as_str).collect());
+        if !to_materialize.is_empty() {
+            materialize_remote_ids(
+                &ctx,
+                &user,
+                EntityKind::Track,
+                &to_materialize,
+                Retention::Durable,
+            )
+            .await?;
+        }
+        let work_ctx = ctx.clone();
+        run_blocking(&ctx, move || {
+            let comment = match &body.comment {
+                PatchField::Unchanged => None,
+                PatchField::Clear => Some(None),
+                PatchField::Set(text) => Some(Some(text.as_str())),
+            };
+            let replace_refs: Option<Vec<&str>> = body
+                .replace_track_ids
+                .as_ref()
+                .map(|list| list.iter().map(String::as_str).collect());
+            let add_refs: Vec<&str> = body
+                .add_track_ids
+                .as_ref()
+                .map_or_default(|list| list.iter().map(String::as_str).collect());
+            let remove_indices = body.remove_indices.as_deref().unwrap_or(&[]);
+            let updated = playlists.update(
+                &work_ctx,
+                &user,
+                &id,
+                &UpdatePlaylist {
+                    name: body.name.as_deref(),
+                    comment,
+                    public: body.public,
+                    replace_tracks: replace_refs.as_deref(),
+                    add_tracks: &add_refs,
+                    remove_indices,
+                    expected_updated_at,
+                },
+            )?;
+            Ok(json_ok(&playlist_summary_wire(updated)))
+        })
+        .await
     })
 }
 
 /// `DELETE /api/v1/playlists/{id}`.
 pub(crate) fn delete(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
-    blocking_response(ctx, req, |ctx, req| {
+    scoped_blocking_response(ctx, req, false, |ctx, req| {
         let user = actor(ctx)?;
         let playlists = ctx
             .ports()

@@ -3,7 +3,7 @@
 use crate::ActivityModule;
 use crate::config::shared_db;
 use crate::failures::ActivityFailure;
-use crate::filter::live_ids;
+use crate::filter::{check_scoped_id, is_remote_id, live_ids};
 use crate::log_events;
 use crate::store::playback as db;
 use crate::validate::{
@@ -14,9 +14,46 @@ use std::time::{Duration, SystemTime};
 use timbre_kernel::activity::{ItemKind, PlayQueue, SaveBookmark, SavePlayQueue, Scrobble};
 use timbre_kernel::catalog::Catalog;
 use timbre_kernel::clock::{from_unix_millis, now_unix_millis, unix_millis};
+use timbre_kernel::entities::Entities;
+use timbre_kernel::entity::{EntityKind, EntityRef, Resolved};
 use timbre_kernel::identity::UserName;
 use timbre_kernel::signals::Played;
-use timbre_kernel::{Ctx, Fallible, log};
+use timbre_kernel::{Ctx, Fallible, IdScope, log};
+
+fn resolve_scrobble_track(
+    ctx: &Ctx,
+    user: &UserName,
+    raw_track: &str,
+) -> Fallible<(String, Option<String>)> {
+    if is_remote_id(raw_track) {
+        if ctx.id_scope() != IdScope::Federated {
+            return Err(ActivityFailure::NotFound("The requested track was not found.").boxed());
+        }
+        if EntityRef::parse_wire(EntityKind::Track, raw_track).is_err() {
+            return Err(ActivityFailure::InvalidInput("Expected a valid catalog item id.").boxed());
+        }
+        let Some(entities) = ctx.ports().get::<dyn Entities>() else {
+            return Err(ActivityFailure::NotFound("The requested track was not found.").boxed());
+        };
+        let mut resolved = entities.resolve_stored(ctx, user, EntityKind::Track, &[raw_track])?;
+        return match resolved.pop() {
+            Some(Resolved::Present(entity) | Resolved::Unavailable { entity, .. }) => {
+                Ok((entity.canonical_id, entity.snapshot.album_ref))
+            }
+            _ => Err(ActivityFailure::NotFound("The requested track was not found.").boxed()),
+        };
+    }
+    if let Some(catalog) = ctx.ports().get::<dyn Catalog>() {
+        return match catalog.track(ctx, raw_track) {
+            Ok(track) => Ok((track.id, Some(track.album_id))),
+            Err(failure) if failure.status() == 404 => {
+                Err(ActivityFailure::NotFound("The requested track was not found.").boxed())
+            }
+            Err(failure) => Err(failure),
+        };
+    }
+    Ok((raw_track.to_owned(), None))
+}
 
 pub(crate) fn scrobble(
     module: &ActivityModule,
@@ -29,22 +66,9 @@ pub(crate) fn scrobble(
     let client = check_client(entry.client)?;
     let op_id = entry.op_id.map(check_op_id).transpose()?;
     let now = SystemTime::now();
-    // Resolve against the catalog outside any SQLite write lock so a missing
-    // track never records a bogus play or publishes `Played`, and always store
-    // the catalog's canonical track id.
-    let (track_id, album_id) = if let Some(catalog) = ctx.ports().get::<dyn Catalog>() {
-        match catalog.track(ctx, raw_track) {
-            Ok(track) => (track.id, Some(track.album_id)),
-            Err(failure) if failure.status() == 404 => {
-                return Err(
-                    ActivityFailure::NotFound("The requested track was not found.").boxed(),
-                );
-            }
-            Err(failure) => return Err(failure),
-        }
-    } else {
-        (raw_track.to_owned(), None)
-    };
+    // Resolve outside any SQLite write lock so a missing track never records a
+    // bogus play or publishes `Played`.
+    let (track_id, album_id) = resolve_scrobble_track(ctx, user, raw_track)?;
     if entry.submission {
         let at = match entry.at {
             Some(ts) => check_scrobble_time(ts, now)?,
@@ -112,18 +136,32 @@ pub(crate) fn scrobble(
     Ok(())
 }
 
-pub(crate) fn filter_play_queue(ctx: &Ctx, queue: PlayQueue) -> Fallible<Option<PlayQueue>> {
+pub(crate) fn filter_play_queue(
+    ctx: &Ctx,
+    user: &UserName,
+    queue: PlayQueue,
+) -> Fallible<Option<PlayQueue>> {
     let track_refs: Vec<&str> = queue.tracks.iter().map(String::as_str).collect();
-    let Some(live) = live_ids(ctx, ItemKind::Track, &track_refs)? else {
+    let Some(live) = live_ids(ctx, Some(user), ItemKind::Track, &track_refs)? else {
         return Ok(Some(queue));
     };
     let mut kept = Vec::with_capacity(queue.tracks.len());
     let mut new_index = None;
+    let mut exact_match = false;
+    let mut dropped_current_was_remote = false;
     for (old_index, track) in queue.tracks.into_iter().enumerate() {
         if !live.contains(&track) {
+            if queue.current_index == Some(old_index) && is_remote_id(&track) {
+                dropped_current_was_remote = true;
+            }
             continue;
         }
         if queue.current_index == Some(old_index) {
+            new_index = Some(kept.len());
+            exact_match = true;
+        } else if dropped_current_was_remote && new_index.is_none() {
+            // Legacy LocalOnly readers advance past a hidden remote current
+            // track to the next surviving local entry (position resets to 0).
             new_index = Some(kept.len());
         }
         kept.push(track);
@@ -131,8 +169,7 @@ pub(crate) fn filter_play_queue(ctx: &Ctx, queue: PlayQueue) -> Fallible<Option<
     if kept.is_empty() {
         return Ok(None);
     }
-    // Reset position when the track that held `current_index` vanished.
-    let position_ms = if queue.current_index.is_some() && new_index.is_none() {
+    let position_ms = if queue.current_index.is_some() && !exact_match {
         0
     } else {
         queue.position_ms
@@ -156,6 +193,7 @@ pub(crate) fn play_queue(ctx: &Ctx, user: &UserName) -> Fallible<Option<PlayQueu
     };
     filter_play_queue(
         ctx,
+        user,
         PlayQueue {
             tracks: raw.tracks,
             current_index: raw.current_index,
@@ -203,6 +241,7 @@ pub(crate) fn save_play_queue(
     let changed_by = check_client(queue.changed_by)?;
     for &track in queue.tracks {
         check_id(track)?;
+        check_scoped_id(ctx, ItemKind::Track, track)?;
     }
     let now = now_unix_millis();
     shared_db(ctx)?.get(ctx)?.write(|sql| {
@@ -236,6 +275,7 @@ pub(crate) fn save_bookmark(
     check_actor(ctx, user)?;
     let settings = module.settings()?;
     let track = check_id(bookmark.track)?;
+    check_scoped_id(ctx, ItemKind::Track, track)?;
     let position_ms = check_position_ms(bookmark.position_ms)?;
     let comment = check_comment(bookmark.comment)?;
     let now = now_unix_millis();

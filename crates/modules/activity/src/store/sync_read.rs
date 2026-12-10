@@ -23,20 +23,26 @@ enum Change {
     Tombstone(ActivityTombstone),
 }
 
-fn collect_stars_and_ratings(
-    sql: &Connection,
-    user: &str,
+struct SyncQuery<'a> {
+    user: &'a str,
     after: i64,
     ceiling: i64,
     fetch: i64,
+    include_remote: i64,
+}
+
+fn collect_stars_and_ratings(
+    sql: &Connection,
+    q: &SyncQuery<'_>,
     out: &mut Vec<(u64, Change)>,
 ) -> Fallible {
     for (seq, kind_code, id, starred_at) in all(
         sql,
         "SELECT change_seq, kind, item_id, starred_at FROM activity_stars \
          WHERE user = ?1 AND change_seq > ?2 AND change_seq <= ?3 \
+           AND (?5 = 1 OR instr(item_id, '~') = 0) \
          ORDER BY change_seq ASC LIMIT ?4",
-        params![user, after, ceiling, fetch],
+        params![q.user, q.after, q.ceiling, q.fetch, q.include_remote],
         |row| {
             Ok((
                 u64_col(row, 0)?,
@@ -61,8 +67,9 @@ fn collect_stars_and_ratings(
         sql,
         "SELECT change_seq, kind, item_id, rating, updated_at FROM activity_ratings \
          WHERE user = ?1 AND change_seq > ?2 AND change_seq <= ?3 \
+           AND (?5 = 1 OR instr(item_id, '~') = 0) \
          ORDER BY change_seq ASC LIMIT ?4",
-        params![user, after, ceiling, fetch],
+        params![q.user, q.after, q.ceiling, q.fetch, q.include_remote],
         |row| {
             Ok((
                 u64_col(row, 0)?,
@@ -90,10 +97,7 @@ fn collect_stars_and_ratings(
 
 fn collect_plays_bookmarks_and_tombstones(
     sql: &Connection,
-    user: &str,
-    after: i64,
-    ceiling: i64,
-    fetch: i64,
+    q: &SyncQuery<'_>,
     include_tombstones: bool,
     out: &mut Vec<(u64, Change)>,
 ) -> Fallible {
@@ -101,8 +105,9 @@ fn collect_plays_bookmarks_and_tombstones(
         sql,
         "SELECT change_seq, track_id, play_count, last_played FROM activity_track_plays \
          WHERE user = ?1 AND change_seq > ?2 AND change_seq <= ?3 \
+           AND (?5 = 1 OR instr(track_id, '~') = 0) \
          ORDER BY change_seq ASC LIMIT ?4",
-        params![user, after, ceiling, fetch],
+        params![q.user, q.after, q.ceiling, q.fetch, q.include_remote],
         |row| {
             Ok((
                 u64_col(row, 0)?,
@@ -126,8 +131,9 @@ fn collect_plays_bookmarks_and_tombstones(
         "SELECT change_seq, track_id, position_ms, comment, created_at, updated_at \
          FROM activity_bookmarks \
          WHERE user = ?1 AND change_seq > ?2 AND change_seq <= ?3 \
+           AND (?5 = 1 OR instr(track_id, '~') = 0) \
          ORDER BY change_seq ASC LIMIT ?4",
-        params![user, after, ceiling, fetch],
+        params![q.user, q.after, q.ceiling, q.fetch, q.include_remote],
         |row| {
             Ok((
                 u64_col(row, 0)?,
@@ -154,7 +160,7 @@ fn collect_plays_bookmarks_and_tombstones(
         sql,
         "SELECT change_seq FROM activity_play_queues \
          WHERE user = ?1 AND change_seq > ?2 AND change_seq <= ?3",
-        params![user, after, ceiling],
+        params![q.user, q.after, q.ceiling],
         |row| u64_col(row, 0),
     )? {
         out.push((seq, Change::PlayQueue));
@@ -163,8 +169,10 @@ fn collect_plays_bookmarks_and_tombstones(
         for (seq, kind_str, entity_id) in all(
             sql,
             "SELECT seq, kind, entity_id FROM activity_tombstones \
-             WHERE user = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3",
-            params![user, after, fetch],
+             WHERE user = ?1 AND seq > ?2 \
+               AND (?4 = 1 OR instr(entity_id, '~') = 0) \
+             ORDER BY seq ASC LIMIT ?3",
+            params![q.user, q.after, q.fetch, q.include_remote],
             |row| {
                 Ok((
                     u64_col(row, 0)?,
@@ -222,23 +230,12 @@ fn reset_page(latest_seq: u64) -> ActivitySyncPage {
 
 fn collect_all(
     sql: &Connection,
-    user: &str,
-    after: i64,
-    ceiling: i64,
-    fetch: i64,
+    q: &SyncQuery<'_>,
     include_tombstones: bool,
 ) -> Fallible<Vec<(u64, Change)>> {
     let mut changes = Vec::new();
-    collect_stars_and_ratings(sql, user, after, ceiling, fetch, &mut changes)?;
-    collect_plays_bookmarks_and_tombstones(
-        sql,
-        user,
-        after,
-        ceiling,
-        fetch,
-        include_tombstones,
-        &mut changes,
-    )?;
+    collect_stars_and_ratings(sql, q, &mut changes)?;
+    collect_plays_bookmarks_and_tombstones(sql, q, include_tombstones, &mut changes)?;
     changes.sort_by_key(|(seq, _)| *seq);
     Ok(changes)
 }
@@ -298,6 +295,7 @@ pub(crate) fn sync_since(
     user: &UserName,
     cursor: SyncCursor,
     limit: usize,
+    include_remote: bool,
 ) -> Fallible<ActivitySyncPage> {
     check_sync_args(cursor, limit)?;
     let (latest_seq, pruned_through_seq) = optional(
@@ -328,10 +326,14 @@ pub(crate) fn sync_since(
             } else {
                 snapshot_seq
             };
-            let after_i64 = i64::try_from(after_seq).unwrap_or(i64::MAX);
-            let ceiling_i64 = i64::try_from(anchor).unwrap_or(i64::MAX);
-            let mut changes =
-                collect_all(sql, user.as_str(), after_i64, ceiling_i64, fetch, false)?;
+            let q = SyncQuery {
+                user: user.as_str(),
+                after: i64::try_from(after_seq).unwrap_or(i64::MAX),
+                ceiling: i64::try_from(anchor).unwrap_or(i64::MAX),
+                fetch,
+                include_remote: i64::from(include_remote),
+            };
+            let mut changes = collect_all(sql, &q, false)?;
             if changes.len() > limit {
                 changes.truncate(limit);
                 let last_seq = changes.last().map_or(after_seq, |(seq, _)| *seq);
@@ -356,8 +358,14 @@ pub(crate) fn sync_since(
             if since < pruned_through_seq || since > latest_seq {
                 return Ok(reset_page(latest_seq));
             }
-            let since_i64 = i64::try_from(since).unwrap_or(i64::MAX);
-            let mut changes = collect_all(sql, user.as_str(), since_i64, i64::MAX, fetch, true)?;
+            let q = SyncQuery {
+                user: user.as_str(),
+                after: i64::try_from(since).unwrap_or(i64::MAX),
+                ceiling: i64::MAX,
+                fetch,
+                include_remote: i64::from(include_remote),
+            };
+            let mut changes = collect_all(sql, &q, true)?;
             let has_more = changes.len() > limit;
             changes.truncate(limit);
             let next = if has_more {

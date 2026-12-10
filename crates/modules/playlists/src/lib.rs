@@ -6,6 +6,7 @@ mod config;
 mod edits;
 pub mod failures;
 pub mod log_events;
+mod scope;
 mod service;
 mod store;
 mod sync;

@@ -335,3 +335,53 @@ pub(crate) fn delete_user(sql: &Connection, user: &UserName) -> Fallible<usize> 
     )?;
     Ok(rows)
 }
+
+/// Return the subset of `sorted_ids` referenced by `user`'s durable activity
+/// (stars, ratings, and for tracks also bookmarks and active play queue).
+pub(crate) fn referenced(
+    sql: &Connection,
+    user: &UserName,
+    kind: ItemKind,
+    sorted_ids: &[&str],
+) -> Fallible<Vec<String>> {
+    let code = kind_code(kind);
+    let mut found = Vec::new();
+    for &id in sorted_ids {
+        let is_starred = optional(
+            sql,
+            "SELECT 1 FROM activity_stars WHERE user=?1 AND kind=?2 AND item_id=?3",
+            params![user.as_str(), code, id],
+            |row| row.get::<_, i64>(0),
+        )?
+        .is_some();
+        let is_rated = !is_starred
+            && optional(
+                sql,
+                "SELECT 1 FROM activity_ratings WHERE user=?1 AND kind=?2 AND item_id=?3",
+                params![user.as_str(), code, id],
+                |row| row.get::<_, i64>(0),
+            )?
+            .is_some();
+        let is_track_ref = !is_starred
+            && !is_rated
+            && kind == ItemKind::Track
+            && (optional(
+                sql,
+                "SELECT 1 FROM activity_bookmarks WHERE user=?1 AND track_id=?2",
+                params![user.as_str(), id],
+                |row| row.get::<_, i64>(0),
+            )?
+            .is_some()
+                || optional(
+                    sql,
+                    "SELECT 1 FROM activity_play_queue_tracks WHERE user=?1 AND track_id=?2 LIMIT 1",
+                    params![user.as_str(), id],
+                    |row| row.get::<_, i64>(0),
+                )?
+                .is_some());
+        if is_starred || is_rated || is_track_ref {
+            found.push(id.to_owned());
+        }
+    }
+    Ok(found)
+}

@@ -3,11 +3,11 @@
 use crate::config::shared_db;
 use crate::failures::PlaylistsFailure;
 use crate::log_events;
-use crate::service::{catalog_durations, tally_counts, to_summary};
+use crate::scope::{ResolvedTracks, can_see_remote, is_remote_id};
+use crate::service::to_summary;
 use crate::store::{self, PlaylistRow, all, map_row, optional};
 use crate::sync::u64_col;
 use crate::validate::check_actor;
-use std::time::Duration;
 use timbre_edge_sqlite::failures::query_error;
 use timbre_edge_sqlite::rusqlite::{Connection, params};
 use timbre_kernel::identity::UserName;
@@ -259,6 +259,7 @@ pub(crate) fn sync_since(
 
     hydrate_sync_page(
         ctx,
+        actor,
         selection.latest_seq,
         selection.next_cursor,
         selection.has_more,
@@ -268,34 +269,37 @@ pub(crate) fn sync_since(
 
 fn hydrate_sync_page(
     ctx: &Ctx,
+    actor: &UserName,
     latest_seq: u64,
     next_cursor: SyncCursor,
     has_more: bool,
     selected: Vec<(u64, Entry)>,
 ) -> Fallible<PlaylistSyncPage> {
-    let flat_refs: Vec<&str> = selected
-        .iter()
-        .filter_map(|(_, entry)| match entry {
-            Entry::Playlist(_, counts) => Some(counts),
-            Entry::Tombstone(_) => None,
-        })
-        .flat_map(|counts| counts.iter().map(|(id, _)| id.as_str()))
-        .collect();
-    let durations = catalog_durations(ctx, &flat_refs)?;
+    let mut local_refs = Vec::new();
+    let mut remote_refs = Vec::new();
+    for (_, entry) in &selected {
+        if let Entry::Playlist(row, counts) = entry {
+            let allow_remote = can_see_remote(ctx, &row.owner, actor);
+            for (id, _) in counts {
+                if is_remote_id(id) {
+                    if allow_remote {
+                        remote_refs.push(id.as_str());
+                    }
+                } else {
+                    local_refs.push(id.as_str());
+                }
+            }
+        }
+    }
+    let resolved = ResolvedTracks::resolve(ctx, actor, &local_refs, &remote_refs)?;
 
     let mut playlists = Vec::new();
     let mut tombstones = Vec::new();
     for (seq, entry) in selected {
         match entry {
             Entry::Playlist(row, counts) => {
-                let (count, duration) = if let Some(ref map) = durations {
-                    tally_counts(&counts, map)
-                } else {
-                    let total = counts
-                        .iter()
-                        .fold(0u64, |acc, (_, c)| acc.saturating_add(*c));
-                    (total, Duration::ZERO)
-                };
+                let allow_remote = can_see_remote(ctx, &row.owner, actor);
+                let (count, duration) = resolved.tally(&counts, allow_remote);
                 match to_summary(row, count, duration) {
                     Ok(summary) => playlists.push(summary),
                     Err(failure) if failure.code() == crate::failures::STORED_OWNER_INVALID => {

@@ -12,6 +12,8 @@ pub const NOT_FOUND: FailureCode = FailureCode::new("playlists.not_found");
 pub const FORBIDDEN: FailureCode = FailureCode::new("playlists.forbidden");
 /// Concurrent edits shifted the playlist during an index-based removal.
 pub const CONFLICT: FailureCode = FailureCode::new("playlists.conflict");
+/// A legacy client attempted to write remote tracks or modify a playlist containing them.
+pub const FEDERATED: FailureCode = FailureCode::new("playlists.federated");
 /// The operation would exceed a configured per-user or per-playlist cap.
 pub const LIMIT_REACHED: FailureCode = FailureCode::new("playlists.limit_reached");
 /// A persisted playlist row carries an invalid owner name.
@@ -32,6 +34,8 @@ pub enum PlaylistsFailure {
     Forbidden,
     /// Concurrent edits raced with an index-based removal.
     Conflict,
+    /// A legacy (`LocalOnly`) caller tried to edit a mixed playlist or add remote tracks.
+    Federated,
     /// A configured per-user or per-playlist cap was exceeded.
     LimitReached(&'static str),
     /// A stored owner column could not be parsed as a canonical user name.
@@ -55,6 +59,7 @@ impl Failure for PlaylistsFailure {
             Self::NotFound => NOT_FOUND,
             Self::Forbidden => FORBIDDEN,
             Self::Conflict => CONFLICT,
+            Self::Federated => FEDERATED,
             Self::LimitReached(_) => LIMIT_REACHED,
             Self::StoredOwnerInvalid(_) => STORED_OWNER_INVALID,
             Self::NotConfigured => NOT_CONFIGURED,
@@ -67,7 +72,7 @@ impl Failure for PlaylistsFailure {
             Self::InvalidInput(_) => 400,
             Self::NotFound => 404,
             Self::Forbidden => 403,
-            Self::Conflict => 409,
+            Self::Conflict | Self::Federated => 409,
             Self::LimitReached(_) => 422,
             Self::NotConfigured => 503,
         }
@@ -81,6 +86,9 @@ impl Failure for PlaylistsFailure {
             Self::NotFound => "The requested playlist was not found.",
             Self::Forbidden => "Only the playlist owner may change or delete it.",
             Self::Conflict => "The playlist changed while it was being updated; try again.",
+            Self::Federated => {
+                "This playlist contains remote provider tracks and requires federated entity support to modify."
+            }
             Self::StoredOwnerInvalid(_) => "A stored playlist has an invalid owner.",
             Self::NotConfigured => "Playlist storage is not configured.",
         }

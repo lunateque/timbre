@@ -1,6 +1,6 @@
 //! Multi-domain delta sync endpoint (`GET /api/v1/sync`).
 
-use crate::support::{ApiError, actor, blocking_response};
+use crate::support::{ApiError, actor, scoped_blocking_response};
 use timbre_edge_api::convert::{activity_sync_wire, catalog_sync_wire, playlist_sync_wire};
 use timbre_edge_api::envelope::json_ok;
 use timbre_edge_api::model_entities::entity_sync_wire;
@@ -11,7 +11,7 @@ use timbre_kernel::catalog::Catalog;
 use timbre_kernel::entities::Entities;
 use timbre_kernel::http::{Request, Response};
 use timbre_kernel::playlists::Playlists;
-use timbre_kernel::{BoxFuture, Ctx, Fallible, MAX_PAGE_LIMIT, SyncCursor};
+use timbre_kernel::{BoxFuture, Ctx, Fallible, IdScope, MAX_PAGE_LIMIT, SyncCursor};
 
 /// `GET /api/v1/sync`.
 ///
@@ -21,7 +21,7 @@ use timbre_kernel::{BoxFuture, Ctx, Fallible, MAX_PAGE_LIMIT, SyncCursor};
 /// `501 api.unavailable` if an explicitly requested domain's port is not
 /// registered.
 pub(crate) fn sync(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
-    blocking_response(ctx, req, |ctx, req| {
+    scoped_blocking_response(ctx, req, true, |ctx, req| {
         let user = actor(ctx)?;
         let catalog_since = params::opt_sync_cursor(req, "catalog_since")?;
         let playlists_since = params::opt_sync_cursor(req, "playlists_since")?;
@@ -93,6 +93,9 @@ pub(crate) fn sync(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
             (Some(_), None) => {
                 return Err(ApiError::unavailable("Entities service is not available."));
             }
+            (None, Some(port)) if !explicit && ctx.id_scope() == IdScope::Federated => Some(
+                entity_sync_wire(port.sync_since(ctx, &user, SyncCursor::START, limit)?),
+            ),
             (None, _) => None,
         };
 

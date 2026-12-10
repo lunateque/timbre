@@ -292,3 +292,36 @@ pub(crate) fn delete_user(sql: &Connection, owner: &UserName) -> Fallible<usize>
     crate::sync::record_user_purge(sql, owner, &removed)?;
     Ok(count)
 }
+
+pub(crate) fn has_remote_entries(sql: &Connection, playlist_id: &str) -> Fallible<bool> {
+    Ok(optional(
+        sql,
+        "SELECT 1 FROM playlists_entries WHERE playlist_id=?1 AND instr(track_id, '~') > 0 LIMIT 1",
+        params![playlist_id],
+        |row| row.get::<_, i64>(0),
+    )?
+    .is_some())
+}
+
+pub(crate) fn referenced_tracks(
+    sql: &Connection,
+    owner: &UserName,
+    sorted_ids: &[&str],
+) -> Fallible<Vec<String>> {
+    let mut found = Vec::new();
+    for &id in sorted_ids {
+        let present = optional(
+            sql,
+            "SELECT 1 FROM playlists_entries e \
+             JOIN playlists_lists l ON l.id = e.playlist_id \
+             WHERE l.owner = ?1 AND e.track_id = ?2 LIMIT 1",
+            params![owner.as_str(), id],
+            |row| row.get::<_, i64>(0),
+        )?
+        .is_some();
+        if present {
+            found.push(id.to_owned());
+        }
+    }
+    Ok(found)
+}

@@ -4,14 +4,15 @@
 use crate::config::{Settings, shared_db};
 use crate::failures::PlaylistsFailure;
 use crate::log_events;
-use crate::service::{catalog_durations, check_owner, summary_from_counts, to_summary};
+use crate::scope::{self, ResolvedTracks};
+use crate::service::{check_owner, summary_from_counts, to_summary};
 use crate::store::{self, PlaylistRow};
 use crate::validate::{check_actor, check_comment, check_name, check_playlist_id, check_track_id};
 use std::collections::HashSet;
 use timbre_kernel::clock::now_unix_millis;
 use timbre_kernel::identity::UserName;
 use timbre_kernel::playlists::{PlaylistSummary, UpdatePlaylist};
-use timbre_kernel::{Ctx, Fallible, log};
+use timbre_kernel::{Ctx, Fallible, IdScope, log};
 
 /// Maximum retries when an index-based removal races with a concurrent writer.
 const MAX_RACE_RETRIES: usize = 3;
@@ -69,6 +70,7 @@ enum CommentEdit<'a> {
 }
 
 fn validate_update_inputs<'a>(
+    ctx: &Ctx,
     changes: &UpdatePlaylist<'a>,
     max_tracks: usize,
 ) -> Fallible<(Option<&'a str>, CommentEdit<'a>)> {
@@ -87,6 +89,7 @@ fn validate_update_inputs<'a>(
         }
         for &track in tracks {
             check_track_id(track)?;
+            scope::validate_write_track(ctx, track)?;
         }
     }
     if changes.add_tracks.len() > max_tracks {
@@ -102,6 +105,7 @@ fn validate_update_inputs<'a>(
     }
     for &track in changes.add_tracks {
         check_track_id(track)?;
+        scope::validate_write_track(ctx, track)?;
     }
     Ok((new_name, new_comment))
 }
@@ -117,6 +121,7 @@ enum WriteAttempt {
 )]
 fn write_update(
     sql: &timbre_edge_sqlite::rusqlite::Connection,
+    scope: IdScope,
     actor: &UserName,
     id: &str,
     new_name: Option<&str>,
@@ -146,6 +151,11 @@ fn write_update(
         || !changes.add_tracks.is_empty();
 
     if entries_touched {
+        // Legacy clients cannot observe remote tracks, so track mutations on a
+        // mixed playlist must fail with 409 rather than corrupt indices or wipe entries.
+        if scope == IdScope::LocalOnly && store::has_remote_entries(sql, id)? {
+            return Err(PlaylistsFailure::Federated.boxed());
+        }
         let old_len = store::entry_count_of(sql, id)?;
         let total_before = store::total_entries_for_user(sql, actor)?;
         let other_entries = total_before.saturating_sub(old_len);
@@ -225,7 +235,7 @@ pub(crate) fn run_update(
     check_actor(ctx, actor)?;
     let id = check_playlist_id(id)?;
     let (new_name, new_comment) =
-        validate_update_inputs(changes, settings.max_tracks_per_playlist)?;
+        validate_update_inputs(ctx, changes, settings.max_tracks_per_playlist)?;
     let needs_live_snapshot =
         changes.replace_tracks.is_none() && !changes.remove_indices.is_empty();
     let db = shared_db(ctx)?;
@@ -239,9 +249,15 @@ pub(crate) fn run_update(
                 check_owner(&row, actor)?;
                 store::entries_of(sql, id)
             })?;
+            if ctx.id_scope() == IdScope::LocalOnly
+                && existing.iter().any(|t| scope::is_remote_id(t))
+            {
+                return Err(PlaylistsFailure::Federated.boxed());
+            }
             let refs: Vec<&str> = existing.iter().map(String::as_str).collect();
-            let live = catalog_durations(ctx, &refs)?
-                .map(|map| map.into_keys().collect::<HashSet<String>>());
+            let (resolved, allow_remote) =
+                ResolvedTracks::resolve_single(ctx, actor, actor.as_str(), &refs)?;
+            let live = resolved.live_set(&existing, allow_remote);
             Some((existing, live))
         } else {
             None
@@ -250,6 +266,7 @@ pub(crate) fn run_update(
         match db.get(ctx)?.write(|sql| {
             write_update(
                 sql,
+                ctx.id_scope(),
                 actor,
                 id,
                 new_name,
@@ -270,7 +287,7 @@ pub(crate) fn run_update(
 
     let row = updated_row.ok_or_else(|| PlaylistsFailure::Conflict.boxed())?;
     let counts = db.get(ctx)?.read(|sql| store::entry_counts_of(sql, id))?;
-    let (song_count, duration) = summary_from_counts(ctx, &counts)?;
+    let (song_count, duration) = summary_from_counts(ctx, actor, &row.owner, &counts)?;
     log!(
         ctx,
         info,
