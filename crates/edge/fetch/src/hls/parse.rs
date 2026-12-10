@@ -1,5 +1,6 @@
 //! Pure HLS (RFC 8216) media-playlist line parser.
 
+use super::sniff::canonical_init_map_key;
 use super::tags::{
     check_encryption_tag, detect_container, parse_byte_range, parse_extinf_duration, parse_map_tag,
     playlist_invalid,
@@ -113,6 +114,11 @@ impl ParserState {
         {
             return check_encryption_tag(attrs);
         }
+        if line == "#EXT-X-DISCONTINUITY" {
+            return Err(playlist_invalid(
+                "`#EXT-X-DISCONTINUITY` is not supported in raw-copy HLS streams",
+            ));
+        }
         if line == "#EXT-X-ENDLIST" {
             self.has_endlist = true;
         } else if let Some(val) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
@@ -128,7 +134,15 @@ impl ParserState {
             self.target_duration = Some(Duration::from_secs(secs));
         } else if let Some(attrs) = line.strip_prefix("#EXT-X-MAP:") {
             let entry = parse_map_tag(&self.base_url, attrs)?;
-            if self.first_init_map.is_none() {
+            if let Some(first) = &self.first_init_map {
+                let first_key = canonical_init_map_key(&first.0, first.1);
+                let next_key = canonical_init_map_key(&entry.0, entry.1);
+                if first_key != next_key {
+                    return Err(playlist_invalid(
+                        "multiple distinct `#EXT-X-MAP` initialization segments are not supported",
+                    ));
+                }
+            } else {
                 self.first_init_map = Some(entry.clone());
             }
             self.current_init_map = Some(entry);

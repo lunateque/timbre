@@ -34,6 +34,9 @@ pub struct FetchRequest {
     pub method: FetchMethod,
     /// Optional inclusive byte range sent via `Range: bytes=<start>-<end>`.
     pub range: Option<ByteSpan>,
+    /// Optional `If-Range` validator (for example a strong `ETag`) sent on
+    /// range requests to detect mid-stream object changes.
+    pub if_range: Option<String>,
     /// Plugin-supplied request headers, kept inside [`Secret`] so auth tokens
     /// and cookies never reach logs or `Debug` dumps.
     pub headers: Secret<Vec<(String, String)>>,
@@ -47,6 +50,7 @@ impl fmt::Debug for FetchRequest {
             .field("url", &safe_url)
             .field("method", &self.method)
             .field("range", &self.range)
+            .field("has_if_range", &self.if_range.is_some())
             .field("headers", &self.headers)
             .finish()
     }
@@ -59,6 +63,7 @@ impl FetchRequest {
             url: url.into(),
             method: FetchMethod::Get,
             range: None,
+            if_range: None,
             headers: Secret::new(Vec::new()),
         }
     }
@@ -69,6 +74,7 @@ impl FetchRequest {
             url: url.into(),
             method: FetchMethod::Head,
             range: None,
+            if_range: None,
             headers: Secret::new(Vec::new()),
         }
     }
@@ -77,6 +83,13 @@ impl FetchRequest {
     #[must_use]
     pub fn with_range(mut self, span: ByteSpan) -> Self {
         self.range = Some(span);
+        self
+    }
+
+    /// Attach an `If-Range` validator (for example a strong `ETag`).
+    #[must_use]
+    pub fn with_if_range(mut self, value: impl Into<String>) -> Self {
+        self.if_range = Some(value.into());
         self
     }
 

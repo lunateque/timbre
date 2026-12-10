@@ -7,10 +7,10 @@ pub use types::{FetchBytesResponse, FetchMethod, FetchRequest, FetchResponse};
 
 use crate::body::{BodyTimeout, BoundedChunks, EmptyChunks, FetchAudit, collect_chunks};
 use crate::failures::{FetchFailure, RESPONSE_TOO_LARGE, TOO_MANY_REDIRECTS};
-use crate::guard::{DEFAULT_MAX_REDIRECTS, FetchPolicy, validate_and_pin};
+use crate::guard::{DEFAULT_MAX_REDIRECTS, FetchPolicy, validate_and_pin, validate_for_proxy};
 use crate::headers::validate_plugin_headers;
-use crate::log_events::{FETCH_COMPLETED, FETCH_FAILED, FETCH_REDIRECT};
-use crate::transport::{build_tls_connector, send_pinned};
+use crate::log_events::{FETCH_COMPLETED, FETCH_FAILED, FETCH_PROXY_TUNNEL, FETCH_REDIRECT};
+use crate::transport::{ProxyConfig, SendParams, build_tls_connector, send_pinned, send_proxied};
 use crate::url::ParsedUrl;
 use http::header::{CONTENT_LENGTH, CONTENT_TYPE, LOCATION};
 use std::pin::Pin;
@@ -23,6 +23,7 @@ use tokio_rustls::TlsConnector;
 #[derive(Clone)]
 pub struct Fetcher {
     policy: FetchPolicy,
+    proxy: Option<ProxyConfig>,
     tls: TlsConnector,
 }
 
@@ -32,10 +33,14 @@ impl Fetcher {
     ///
     /// # Errors
     /// Returns `fetch.tls_failed` if the `rustls` client configuration cannot
-    /// be initialized.
+    /// be initialized, or `fetch.proxy_failed` if `policy.proxy_url` is invalid.
     pub fn new(policy: FetchPolicy) -> Fallible<Self> {
+        let proxy = match &policy.proxy_url {
+            Some(secret_url) => Some(ProxyConfig::parse(secret_url.expose())?),
+            None => None,
+        };
         let tls = build_tls_connector()?;
-        Ok(Self { policy, tls })
+        Ok(Self { policy, proxy, tls })
     }
 
     /// Active [`FetchPolicy`] enforced on every request and redirect hop.
@@ -109,22 +114,36 @@ impl Fetcher {
                 BodyTimeout::Total(deadline) => deadline,
                 BodyTimeout::Idle(_) => Instant::now() + self.policy.timeout,
             };
-            let pinned_addrs =
-                validate_and_pin(ctx, &current_url, &self.policy, hop_deadline).await?;
             let host_label = current_url.host_str();
             let path_label = current_url.path().to_owned();
+            let send_params = SendParams {
+                tls: &self.tls,
+                url: &current_url,
+                method: method.to_http(),
+                range: req.range,
+                if_range: req.if_range.as_deref(),
+                headers: &active_headers,
+                deadline: hop_deadline,
+            };
 
-            let response = match send_pinned(
-                &self.tls,
-                &pinned_addrs,
-                &current_url,
-                method.to_http(),
-                req.range,
-                &active_headers,
-                hop_deadline,
-            )
-            .await
-            {
+            let send_result = if let Some(proxy) = &self.proxy {
+                validate_for_proxy(ctx, &current_url, &self.policy, proxy)?;
+                let proxy_label = proxy.redacted_label();
+                log!(
+                    ctx,
+                    debug,
+                    FETCH_PROXY_TUNNEL,
+                    proxy = proxy_label.as_str(),
+                    host = host_label.as_str(),
+                );
+                send_proxied(proxy, send_params).await
+            } else {
+                let pinned_addrs =
+                    validate_and_pin(ctx, &current_url, &self.policy, hop_deadline).await?;
+                send_pinned(&pinned_addrs, send_params).await
+            };
+
+            let response = match send_result {
                 Ok(resp) => resp,
                 Err(err) => {
                     log_failed(ctx, &host_label, &path_label, err.code().as_str(), started);

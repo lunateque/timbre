@@ -1,13 +1,23 @@
-//! Direct pinned-IP TCP + `tokio-rustls` + `hyper` HTTP/1.1 transport.
+//! Direct pinned-IP and admin-proxied TCP + `tokio-rustls` + `hyper` HTTP/1.1
+//! transport.
 //!
-//! Connects exclusively to a pre-validated `SocketAddr` via
-//! `tokio::net::TcpStream::connect` so no HTTP client connector can re-resolve
-//! DNS and bypass the SSRF guard.
+//! Direct mode connects exclusively to pre-validated `SocketAddr` candidates
+//! via `tokio::net::TcpStream::connect` so no HTTP client connector can
+//! re-resolve DNS and bypass the SSRF guard.
+
+pub(crate) mod proxy;
+pub(crate) mod proxy_parse;
+
+pub(crate) use proxy::connect_via_proxy;
+pub(crate) use proxy_parse::ProxyConfig;
+pub use proxy_parse::validate_proxy_url;
 
 use crate::failures::FetchFailure;
 use crate::url::{ParsedHost, ParsedUrl, Scheme};
 use bytes::Bytes;
-use http::header::{CONNECTION, HOST, HeaderName, HeaderValue, RANGE, USER_AGENT};
+use http::header::{
+    ACCEPT_ENCODING, CONNECTION, HOST, HeaderName, HeaderValue, IF_RANGE, RANGE, USER_AGENT,
+};
 use http::{Method, Request};
 use http_body_util::Empty;
 use hyper::body::Incoming;
@@ -96,26 +106,49 @@ impl AsyncWrite for TransportStream {
     }
 }
 
+/// Parameters for one outbound HTTP/1.1 hop.
+pub(crate) struct SendParams<'a> {
+    pub(crate) tls: &'a TlsConnector,
+    pub(crate) url: &'a ParsedUrl,
+    pub(crate) method: Method,
+    pub(crate) range: Option<ByteSpan>,
+    pub(crate) if_range: Option<&'a str>,
+    pub(crate) headers: &'a [(HeaderName, HeaderValue)],
+    pub(crate) deadline: Instant,
+}
+
 /// Connect across pre-validated `pinned_addrs` (falling back across DNS
 /// records such as IPv6 to IPv4), negotiate TLS if `https://`, and execute
 /// one HTTP/1.1 request within `deadline`.
 pub(crate) async fn send_pinned(
-    tls: &TlsConnector,
     pinned_addrs: &[SocketAddr],
-    url: &ParsedUrl,
-    method: Method,
-    range: Option<ByteSpan>,
-    headers: &[(HeaderName, HeaderValue)],
-    deadline: Instant,
+    params: SendParams<'_>,
 ) -> Fallible<http::Response<Incoming>> {
-    let host_label = url.host_str();
-    let tcp = connect_any_pinned(pinned_addrs, &host_label, deadline).await?;
+    let host_label = params.url.host_str();
+    let tcp = connect_any_pinned(pinned_addrs, &host_label, params.deadline).await?;
+    send_over_tcp(tcp, params).await
+}
 
-    let stream = match url.scheme {
+/// Connect through an admin-configured `http://` CONNECT or `socks5h://` proxy
+/// tunnel, negotiate TLS if `https://`, and execute one HTTP/1.1 request.
+pub(crate) async fn send_proxied(
+    proxy: &ProxyConfig,
+    params: SendParams<'_>,
+) -> Fallible<http::Response<Incoming>> {
+    let tcp = connect_via_proxy(proxy, params.url, params.deadline).await?;
+    send_over_tcp(tcp, params).await
+}
+
+async fn send_over_tcp(
+    tcp: TcpStream,
+    params: SendParams<'_>,
+) -> Fallible<http::Response<Incoming>> {
+    let host_label = params.url.host_str();
+    let stream = match params.url.scheme {
         Scheme::Http => TransportStream::Plain(tcp),
         Scheme::Https => {
-            let server_name = build_server_name(&url.host, &host_label)?;
-            let tls_stream = timeout_at(deadline, tls.connect(server_name, tcp))
+            let server_name = build_server_name(&params.url.host, &host_label)?;
+            let tls_stream = timeout_at(params.deadline, params.tls.connect(server_name, tcp))
                 .await
                 .map_err(|_| {
                     FetchFailure::Timeout {
@@ -135,7 +168,7 @@ pub(crate) async fn send_pinned(
     };
 
     let io = TokioIo::new(stream);
-    let (mut sender, conn) = timeout_at(deadline, hyper::client::conn::http1::handshake(io))
+    let (mut sender, conn) = timeout_at(params.deadline, hyper::client::conn::http1::handshake(io))
         .await
         .map_err(|_| {
             FetchFailure::Timeout {
@@ -154,8 +187,14 @@ pub(crate) async fn send_pinned(
         let _ = conn.await;
     });
 
-    let request = build_http_request(url, method, range, headers)?;
-    timeout_at(deadline, sender.send_request(request))
+    let request = build_http_request(
+        params.url,
+        params.method,
+        params.range,
+        params.if_range,
+        params.headers,
+    )?;
+    timeout_at(params.deadline, sender.send_request(request))
         .await
         .map_err(|_| FetchFailure::Timeout { host: host_label }.boxed())?
         .map_err(|err| {
@@ -183,13 +222,15 @@ fn build_http_request(
     url: &ParsedUrl,
     method: Method,
     range: Option<ByteSpan>,
+    if_range: Option<&str>,
     headers: &[(HeaderName, HeaderValue)],
 ) -> Fallible<Request<Empty<Bytes>>> {
     let mut builder = Request::builder()
         .method(method)
         .uri(url.request_target())
         .header(HOST, url.host_header())
-        .header(CONNECTION, "close");
+        .header(CONNECTION, "close")
+        .header(ACCEPT_ENCODING, "identity");
 
     let mut has_user_agent = false;
     for (name, value) in headers {
@@ -203,6 +244,9 @@ fn build_http_request(
     }
     if let Some(span) = range {
         builder = builder.header(RANGE, format!("bytes={}-{}", span.start(), span.end()));
+    }
+    if let Some(validator) = if_range {
+        builder = builder.header(IF_RANGE, validator);
     }
 
     builder.body(Empty::new()).map_err(|err| {

@@ -1,18 +1,32 @@
-//! Single-step HLS resource fetch with optional manifest refresh on HTTP 401/403.
+//! Single-step HLS resource fetch with optional manifest refresh on HTTP
+//! `401`/`403`/`410`, container byte-sniffing, and fMP4 HE-AAC guarding.
 
+use super::sniff::{canonical_init_map_key, detect_he_aac_fmp4, sniff_container};
 use super::{
-    HlsParseOptions, HlsPlaylist, parse_media_playlist_with_options, verify_playlist_compatible,
+    HlsContainer, HlsParseOptions, HlsPlaylist, HlsRefresher, parse_media_playlist_with_options,
+    verify_playlist_compatible_with_container,
 };
+use crate::body::collect_chunks;
 use crate::client::{FetchMethod, FetchRequest, FetchResponse, Fetcher};
 use crate::failures::FetchFailure;
+use crate::headers::validate_plugin_headers;
+use crate::log_events::FETCH_HLS_REFRESH;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
+use timbre_kernel::http::Chunks;
 use timbre_kernel::media::ByteSpan;
-use timbre_kernel::{Ctx, Fallible, Secret};
+use timbre_kernel::{Ctx, Fallible, Secret, log};
+
+/// Hard cap for a buffered fMP4 `#EXT-X-MAP` initialization segment (1 MiB).
+const MAX_INIT_MAP_BYTES: u64 = 1024 * 1024;
 
 pub(super) struct FetchedStep {
-    pub(super) response: FetchResponse,
+    pub(super) body: Pin<Box<dyn Chunks + Send + Sync>>,
     pub(super) refreshed_playlist: Option<HlsPlaylist>,
-    pub(super) sent_init_map: Option<String>,
+    pub(super) refreshed_headers: Option<Secret<Vec<(String, String)>>>,
+    pub(super) did_refresh: bool,
+    pub(super) sent_init_map_key: Option<(String, Option<ByteSpan>)>,
     pub(super) advance_segment: bool,
 }
 
@@ -29,12 +43,19 @@ pub(super) enum StepTarget {
     },
 }
 
+pub(super) struct StepContext {
+    pub(super) ctx: Ctx,
+    pub(super) fetcher: Arc<Fetcher>,
+    pub(super) playlist: HlsPlaylist,
+    pub(super) effective_container: HlsContainer,
+    pub(super) declared_container: Option<HlsContainer>,
+    pub(super) headers: Secret<Vec<(String, String)>>,
+    pub(super) refresher: HlsRefresher,
+    pub(super) allow_refresh: bool,
+}
+
 pub(super) async fn fetch_with_optional_refresh(
-    ctx: Ctx,
-    fetcher: Arc<Fetcher>,
-    playlist: HlsPlaylist,
-    headers: Secret<Vec<(String, String)>>,
-    refresh_url: Option<Secret<String>>,
+    step_ctx: StepContext,
     target: StepTarget,
 ) -> Fallible<FetchedStep> {
     let (index, uri, range, is_init_map) = match target {
@@ -42,65 +63,86 @@ pub(super) async fn fetch_with_optional_refresh(
         StepTarget::Segment { index, uri, range } => (index, uri, range, false),
     };
 
-    let first_resp = fetcher
+    let first_resp = step_ctx
+        .fetcher
         .fetch(
-            &ctx,
+            &step_ctx.ctx,
             FetchRequest {
                 url: uri.clone(),
                 method: FetchMethod::Get,
                 range,
-                headers: headers.clone(),
+                if_range: None,
+                headers: step_ctx.headers.clone(),
             },
         )
         .await?;
 
     if (200..300).contains(&first_resp.status) {
+        let body =
+            finalize_step_body(first_resp, is_init_map, step_ctx.effective_container).await?;
+        let sent_init_map_key = is_init_map.then(|| canonical_init_map_key(&uri, range));
         return Ok(FetchedStep {
-            response: first_resp,
+            body,
             refreshed_playlist: None,
-            sent_init_map: is_init_map.then_some(uri),
+            refreshed_headers: None,
+            did_refresh: false,
+            sent_init_map_key,
             advance_segment: !is_init_map,
         });
     }
 
-    let is_auth_expired = matches!(first_resp.status, 401 | 403);
-    let Some(manifest_secret) = refresh_url.filter(|_| is_auth_expired) else {
+    let is_expired = matches!(first_resp.status, 401 | 403 | 410);
+    if !is_expired || !step_ctx.allow_refresh || matches!(step_ctx.refresher, HlsRefresher::None) {
         return Err(FetchFailure::UpstreamError {
             reason: format!("HLS resource returned HTTP {}", first_resp.status),
         }
         .boxed());
-    };
+    }
+    let trigger_status = first_resp.status;
     drop(first_resp);
 
-    refresh_and_retry(
-        &ctx,
-        &fetcher,
-        &playlist,
-        headers,
-        manifest_secret.expose(),
-        index,
-        is_init_map,
-    )
-    .await
+    refresh_and_retry(&step_ctx, trigger_status, index, is_init_map).await
 }
 
 async fn refresh_and_retry(
-    ctx: &Ctx,
-    fetcher: &Fetcher,
-    original: &HlsPlaylist,
-    headers: Secret<Vec<(String, String)>>,
-    manifest_url: &str,
+    step_ctx: &StepContext,
+    trigger_status: u16,
     index: usize,
     is_init_map: bool,
 ) -> Fallible<FetchedStep> {
-    let manifest_resp = fetcher
+    let (manifest_url, next_headers) = match &step_ctx.refresher {
+        HlsRefresher::None => {
+            return Err(FetchFailure::UpstreamError {
+                reason: format!("HLS resource returned HTTP {trigger_status}"),
+            }
+            .boxed());
+        }
+        HlsRefresher::StaticUrl(url) => (url.clone(), step_ctx.headers.clone()),
+        HlsRefresher::Resolve(resolver) => {
+            let target = resolver().await?;
+            let _ = validate_plugin_headers(target.headers.expose())?;
+            (target.manifest_url, target.headers)
+        }
+    };
+
+    log!(
+        step_ctx.ctx,
+        info,
+        FETCH_HLS_REFRESH,
+        trigger_status = trigger_status,
+        segment = u64::try_from(index).unwrap_or(u64::MAX),
+    );
+
+    let manifest_resp = step_ctx
+        .fetcher
         .fetch_bytes(
-            ctx,
+            &step_ctx.ctx,
             FetchRequest {
-                url: manifest_url.to_owned(),
+                url: manifest_url.expose().clone(),
                 method: FetchMethod::Get,
                 range: None,
-                headers: headers.clone(),
+                if_range: None,
+                headers: next_headers.clone(),
             },
         )
         .await?;
@@ -122,23 +164,31 @@ async fn refresh_and_retry(
         .boxed()
     })?;
     let refreshed = parse_media_playlist_with_options(
-        manifest_url,
+        manifest_url.expose(),
         manifest_text,
         HlsParseOptions {
-            allow_live: !original.is_vod,
+            allow_live: !step_ctx.playlist.is_vod,
         },
     )?;
-    verify_playlist_compatible(original, &refreshed)?;
+    let refreshed_effective = refreshed.effective_container(step_ctx.declared_container)?;
+    verify_playlist_compatible_with_container(
+        &step_ctx.playlist,
+        &refreshed,
+        step_ctx.effective_container,
+        refreshed_effective,
+    )?;
 
     let (retry_uri, retry_range) = resolve_retry_target(&refreshed, index, is_init_map)?;
-    let retry_resp = fetcher
+    let retry_resp = step_ctx
+        .fetcher
         .fetch(
-            ctx,
+            &step_ctx.ctx,
             FetchRequest {
                 url: retry_uri.clone(),
                 method: FetchMethod::Get,
                 range: retry_range,
-                headers,
+                if_range: None,
+                headers: next_headers.clone(),
             },
         )
         .await?;
@@ -153,12 +203,74 @@ async fn refresh_and_retry(
         .boxed());
     }
 
+    let body = finalize_step_body(retry_resp, is_init_map, step_ctx.effective_container).await?;
+    let sent_init_map_key = is_init_map.then(|| canonical_init_map_key(&retry_uri, retry_range));
     Ok(FetchedStep {
-        response: retry_resp,
+        body,
         refreshed_playlist: Some(refreshed),
-        sent_init_map: is_init_map.then_some(retry_uri),
+        refreshed_headers: Some(next_headers),
+        did_refresh: true,
+        sent_init_map_key,
         advance_segment: !is_init_map,
     })
+}
+
+async fn finalize_step_body(
+    response: FetchResponse,
+    is_init_map: bool,
+    effective: HlsContainer,
+) -> Fallible<Pin<Box<dyn Chunks + Send + Sync>>> {
+    if !is_init_map {
+        return Ok(response.body);
+    }
+    if let Some(declared) = response.content_length
+        && declared > MAX_INIT_MAP_BYTES
+    {
+        return Err(FetchFailure::ResponseTooLarge {
+            max_bytes: MAX_INIT_MAP_BYTES,
+        }
+        .boxed());
+    }
+    let bytes = collect_chunks(response.body).await?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_INIT_MAP_BYTES {
+        return Err(FetchFailure::ResponseTooLarge {
+            max_bytes: MAX_INIT_MAP_BYTES,
+        }
+        .boxed());
+    }
+    if let Some(sniffed) = sniff_container(&bytes) {
+        if sniffed == HlsContainer::MpegTs {
+            return Err(FetchFailure::UnsupportedContainer {
+                container: sniffed.as_str().to_owned(),
+            }
+            .boxed());
+        }
+        if sniffed != effective {
+            return Err(FetchFailure::FormatChanged {
+                reason: format!(
+                    "HLS init map bytes sniffed as {} instead of {}",
+                    sniffed.as_str(),
+                    effective.as_str()
+                ),
+            }
+            .boxed());
+        }
+    }
+    if effective == HlsContainer::Fmp4 && detect_he_aac_fmp4(&bytes) {
+        return Err(FetchFailure::UnsupportedCodec {
+            codec: "he-aac".to_owned(),
+        }
+        .boxed());
+    }
+    Ok(Box::pin(OneChunk(Some(bytes))))
+}
+
+struct OneChunk(Option<Vec<u8>>);
+
+impl Chunks for OneChunk {
+    fn poll_chunk(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Fallible<Vec<u8>>>> {
+        Poll::Ready(self.get_mut().0.take().map(Ok))
+    }
 }
 
 fn resolve_retry_target(

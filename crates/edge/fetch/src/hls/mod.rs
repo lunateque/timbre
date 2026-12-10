@@ -3,14 +3,22 @@
 
 mod parse;
 mod refresh;
+mod sniff;
 mod stream;
 mod tags;
 
+use crate::failures::FetchFailure;
 use std::time::Duration;
+use timbre_kernel::Fallible;
 use timbre_kernel::media::ByteSpan;
 
 pub use parse::{parse_media_playlist, parse_media_playlist_with_options};
-pub use stream::{HlsStream, HlsStreamRequest, stream_hls_segments, verify_playlist_compatible};
+pub use stream::{
+    HlsRefreshFn, HlsRefreshTarget, HlsRefresher, HlsStream, HlsStreamRequest, stream_hls_segments,
+};
+
+/// Maximum cumulative start-time drift tolerated across a refreshed manifest.
+const CUMULATIVE_DRIFT_TOLERANCE: Duration = Duration::from_millis(2);
 
 /// Hard upper bound on segments accepted in a single HLS media playlist.
 pub const MAX_HLS_SEGMENTS: usize = 100_000;
@@ -50,6 +58,17 @@ impl HlsContainer {
             Self::Fmp4 => "fmp4",
             Self::MpegTs => "mpegts",
             Self::Unknown => "unknown",
+        }
+    }
+
+    /// Parse a canonical container hint (for example from a provider locator).
+    pub fn parse_hint(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "mp3" | "mpeg" => Some(Self::Mp3),
+            "adts" | "aac" => Some(Self::Adts),
+            "fmp4" | "mp4" | "m4a" | "isomp4" => Some(Self::Fmp4),
+            "mpegts" | "ts" | "m2ts" => Some(Self::MpegTs),
+            _ => None,
         }
     }
 }
@@ -112,6 +131,51 @@ impl HlsPlaylist {
     pub fn needs_transcode(&self) -> bool {
         !self.can_raw_copy()
     }
+
+    /// Resolve the effective raw-copy container from the playlist extensions
+    /// and an optional plugin-declared container hint.
+    ///
+    /// Rejects `MpegTs`, `Unknown` without a valid declared container, `Fmp4`
+    /// without `#EXT-X-MAP`, and any disagreement between detected and
+    /// declared containers.
+    ///
+    /// # Errors
+    /// Returns `fetch.unsupported_container` or `fetch.format_changed`.
+    pub fn effective_container(&self, declared: Option<HlsContainer>) -> Fallible<HlsContainer> {
+        let resolved = match (self.container, declared) {
+            (HlsContainer::MpegTs, _) | (_, Some(HlsContainer::MpegTs)) => {
+                return Err(FetchFailure::UnsupportedContainer {
+                    container: HlsContainer::MpegTs.as_str().to_owned(),
+                }
+                .boxed());
+            }
+            (HlsContainer::Unknown, Some(hint)) if hint.allows_raw_copy() => hint,
+            (HlsContainer::Unknown, _) => {
+                return Err(FetchFailure::UnsupportedContainer {
+                    container: HlsContainer::Unknown.as_str().to_owned(),
+                }
+                .boxed());
+            }
+            (detected, Some(hint)) if hint != HlsContainer::Unknown && detected != hint => {
+                return Err(FetchFailure::FormatChanged {
+                    reason: format!(
+                        "HLS playlist container {} disagrees with declared {}",
+                        detected.as_str(),
+                        hint.as_str()
+                    ),
+                }
+                .boxed());
+            }
+            (detected, _) => detected,
+        };
+        if resolved == HlsContainer::Fmp4 && self.init_map_uri.is_none() {
+            return Err(FetchFailure::UnsupportedContainer {
+                container: resolved.as_str().to_owned(),
+            }
+            .boxed());
+        }
+        Ok(resolved)
+    }
 }
 
 /// Locate the segment covering `offset` in `O(segments)` time, returning
@@ -132,4 +196,84 @@ pub fn seek_segment(playlist: &HlsPlaylist, offset: Duration) -> (usize, Duratio
         elapsed = next;
     }
     (0, Duration::ZERO)
+}
+
+/// Verify that a re-resolved HLS playlist still matches the original stream's
+/// detected container, init-map presence, segment count, and cumulative segment
+/// start times (within 2 ms to tolerate `#EXTINF` decimal rounding).
+///
+/// # Errors
+/// Returns `fetch.format_changed` if any structural property differs.
+pub fn verify_playlist_compatible(expected: &HlsPlaylist, refreshed: &HlsPlaylist) -> Fallible {
+    verify_playlist_compatible_with_container(
+        expected,
+        refreshed,
+        expected.container,
+        refreshed.container,
+    )
+}
+
+/// Verify playlist compatibility using explicit effective containers (used when
+/// segment URLs omit file extensions and rely on a declared/sniffed container).
+///
+/// # Errors
+/// Returns `fetch.format_changed` if containers, init-map presence, segment
+/// count, or cumulative segment start timestamps diverge.
+pub fn verify_playlist_compatible_with_container(
+    expected: &HlsPlaylist,
+    refreshed: &HlsPlaylist,
+    expected_container: HlsContainer,
+    refreshed_container: HlsContainer,
+) -> Fallible {
+    if expected_container == HlsContainer::Unknown
+        || refreshed_container == HlsContainer::Unknown
+        || expected_container != refreshed_container
+    {
+        return Err(FetchFailure::FormatChanged {
+            reason: format!(
+                "HLS container changed from {} to {}",
+                expected_container.as_str(),
+                refreshed_container.as_str()
+            ),
+        }
+        .boxed());
+    }
+    if expected.init_map_uri.is_some() != refreshed.init_map_uri.is_some() {
+        return Err(FetchFailure::FormatChanged {
+            reason: "HLS `#EXT-X-MAP` initialization segment presence changed".to_owned(),
+        }
+        .boxed());
+    }
+    if expected.segments.len() != refreshed.segments.len() {
+        return Err(FetchFailure::FormatChanged {
+            reason: format!(
+                "HLS segment count changed from {} to {}",
+                expected.segments.len(),
+                refreshed.segments.len()
+            ),
+        }
+        .boxed());
+    }
+    let mut expected_cum = Duration::ZERO;
+    let mut refreshed_cum = Duration::ZERO;
+    for (idx, (orig, next)) in expected
+        .segments
+        .iter()
+        .zip(&refreshed.segments)
+        .enumerate()
+    {
+        expected_cum = expected_cum.saturating_add(orig.duration);
+        refreshed_cum = refreshed_cum.saturating_add(next.duration);
+        if expected_cum.abs_diff(refreshed_cum) > CUMULATIVE_DRIFT_TOLERANCE {
+            return Err(FetchFailure::FormatChanged {
+                reason: format!(
+                    "HLS cumulative end time at segment {idx} changed from {}ms to {}ms",
+                    expected_cum.as_millis(),
+                    refreshed_cum.as_millis()
+                ),
+            }
+            .boxed());
+        }
+    }
+    Ok(())
 }

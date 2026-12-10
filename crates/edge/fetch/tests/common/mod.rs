@@ -35,6 +35,7 @@ pub(crate) fn loopback_policy(ports: &[u16]) -> FetchPolicy {
             "localhost".to_owned(),
             "::1".to_owned(),
         ],
+        proxy_url: None,
         max_redirects: 5,
         max_bytes: 1024 * 1024,
         max_stream_bytes: None,

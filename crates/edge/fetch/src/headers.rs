@@ -17,6 +17,7 @@ const FORBIDDEN_HEADERS: &[&str] = &[
     "te",
     "trailer",
     "upgrade",
+    "accept-encoding",
 ];
 
 /// Returns `true` when `name` is a forbidden hop-by-hop, framing, host or

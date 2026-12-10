@@ -39,8 +39,14 @@ pub const LIVE_PLAYLIST_UNSUPPORTED: FailureCode =
     FailureCode::new("fetch.live_playlist_unsupported");
 /// HLS media playlist declares encryption (`#EXT-X-KEY` with `METHOD != NONE`).
 pub const DRM_ENCRYPTED: FailureCode = FailureCode::new("fetch.drm_encrypted");
-/// HLS segment container cannot be raw-copied directly.
+/// Outbound proxy rejected authentication credentials (`HTTP 407` or SOCKS5 auth).
+pub const PROXY_AUTH_FAILED: FailureCode = FailureCode::new("fetch.proxy_auth_failed");
+/// Outbound proxy tunnel could not be established or proxy URL is invalid.
+pub const PROXY_FAILED: FailureCode = FailureCode::new("fetch.proxy_failed");
+/// HLS container cannot be raw-copied directly.
 pub const UNSUPPORTED_CONTAINER: FailureCode = FailureCode::new("fetch.unsupported_container");
+/// HLS audio codec profile is not supported by downstream decoders (for example HE-AAC).
+pub const UNSUPPORTED_CODEC: FailureCode = FailureCode::new("fetch.unsupported_codec");
 /// Refreshed HLS playlist no longer matches the original stream structure.
 pub const FORMAT_CHANGED: FailureCode = FailureCode::new("fetch.format_changed");
 
@@ -134,10 +140,22 @@ pub enum FetchFailure {
         /// Encryption method string declared by the playlist.
         method: String,
     },
+    /// Outbound proxy rejected credentials (`HTTP 407` or SOCKS5 auth failure).
+    ProxyAuthFailed,
+    /// Outbound proxy configuration or tunnel establishment failed.
+    ProxyFailed {
+        /// Safe summary (never includes proxy URL or credentials).
+        reason: String,
+    },
     /// HLS container cannot be raw-copied without transcoding.
     UnsupportedContainer {
         /// Detected container label.
         container: String,
+    },
+    /// HLS stream codec profile is unsupported (for example HE-AAC SBR/PS).
+    UnsupportedCodec {
+        /// Detected codec label.
+        codec: String,
     },
     /// Re-resolved HLS playlist changed container, segment count or durations.
     FormatChanged {
@@ -173,7 +191,10 @@ impl Failure for FetchFailure {
             Self::MasterPlaylistUnsupported => MASTER_PLAYLIST_UNSUPPORTED,
             Self::LivePlaylistUnsupported => LIVE_PLAYLIST_UNSUPPORTED,
             Self::DrmEncrypted { .. } => DRM_ENCRYPTED,
+            Self::ProxyAuthFailed => PROXY_AUTH_FAILED,
+            Self::ProxyFailed { .. } => PROXY_FAILED,
             Self::UnsupportedContainer { .. } => UNSUPPORTED_CONTAINER,
+            Self::UnsupportedCodec { .. } => UNSUPPORTED_CODEC,
             Self::FormatChanged { .. } => FORMAT_CHANGED,
         }
     }
@@ -186,12 +207,14 @@ impl Failure for FetchFailure {
             | Self::HostForbidden { .. }
             | Self::AddressForbidden { .. } => 403,
             Self::DrmEncrypted { .. } | Self::FormatChanged { .. } => 409,
-            Self::UnsupportedContainer { .. } => 415,
+            Self::UnsupportedContainer { .. } | Self::UnsupportedCodec { .. } => 415,
             Self::MasterPlaylistUnsupported | Self::LivePlaylistUnsupported => 422,
             Self::DnsFailed { .. }
             | Self::TooManyRedirects { .. }
             | Self::ConnectFailed { .. }
             | Self::TlsFailed { .. }
+            | Self::ProxyAuthFailed
+            | Self::ProxyFailed { .. }
             | Self::ResponseTooLarge { .. }
             | Self::UpstreamError { .. }
             | Self::PlaylistInvalid { .. } => 502,
@@ -218,7 +241,10 @@ impl Failure for FetchFailure {
             Self::MasterPlaylistUnsupported => "Master HLS playlists are not supported directly.",
             Self::LivePlaylistUnsupported => "Live HLS playlists are not supported here.",
             Self::DrmEncrypted { .. } => "Encrypted or DRM-protected streams are not supported.",
+            Self::ProxyAuthFailed => "The configured outbound proxy rejected authentication.",
+            Self::ProxyFailed { .. } => "Could not establish an outbound proxy tunnel.",
             Self::UnsupportedContainer { .. } => "The upstream media container is not supported.",
+            Self::UnsupportedCodec { .. } => "The upstream media codec profile is not supported.",
             Self::FormatChanged { .. } => "The upstream stream format changed unexpectedly.",
         }
     }

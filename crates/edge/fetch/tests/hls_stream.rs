@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use timbre_edge_fetch::failures::{ADDRESS_FORBIDDEN, FORMAT_CHANGED, UNSUPPORTED_CONTAINER};
 use timbre_edge_fetch::{
-    Fetcher, HlsContainer, HlsPlaylist, HlsStreamRequest, collect_chunks, parse_media_playlist,
-    stream_hls_segments, verify_playlist_compatible,
+    Fetcher, HlsContainer, HlsPlaylist, HlsRefresher, HlsStreamRequest, collect_chunks,
+    parse_media_playlist, stream_hls_segments, verify_playlist_compatible,
 };
 use timbre_kernel::Secret;
 
@@ -34,9 +34,10 @@ fn mpegts_unknown_and_mapless_fmp4_require_transcode_and_refuse_raw_stream() {
         Arc::clone(&fetcher),
         HlsStreamRequest {
             playlist: ts,
+            declared_container: None,
             offset: Duration::ZERO,
             headers: Secret::new(Vec::new()),
-            refresh_manifest_url: None,
+            refresher: HlsRefresher::None,
         },
     )
     .err()
@@ -55,9 +56,10 @@ fn mpegts_unknown_and_mapless_fmp4_require_transcode_and_refuse_raw_stream() {
         fetcher,
         HlsStreamRequest {
             playlist: mapless_fmp4,
+            declared_container: None,
             offset: Duration::ZERO,
             headers: Secret::new(Vec::new()),
-            refresh_manifest_url: None,
+            refresher: HlsRefresher::None,
         },
     )
     .err()
@@ -137,9 +139,10 @@ async fn stream_hls_segments_prepends_fmp4_init_map_honors_seek_and_refreshes_on
         fetcher,
         HlsStreamRequest {
             playlist,
+            declared_container: None,
             offset: Duration::from_secs(6),
             headers: Secret::new(Vec::new()),
-            refresh_manifest_url: Some(Secret::new(format!("http://{addr}/refresh.m3u8"))),
+            refresher: HlsRefresher::StaticUrl(Secret::new(format!("http://{addr}/refresh.m3u8"))),
         },
     )
     .expect("open stream");
@@ -171,9 +174,10 @@ async fn stream_hls_segments_rejects_format_changed_and_ssrf_segment() {
         Arc::clone(&fetcher),
         HlsStreamRequest {
             playlist: playlist.clone(),
+            declared_container: None,
             offset: Duration::from_secs(5),
             headers: Secret::new(Vec::new()),
-            refresh_manifest_url: Some(Secret::new(format!("http://{addr}/refresh.m3u8"))),
+            refresher: HlsRefresher::StaticUrl(Secret::new(format!("http://{addr}/refresh.m3u8"))),
         },
     )
     .expect("open mismatch stream");
@@ -203,9 +207,10 @@ async fn stream_hls_segments_rejects_format_changed_and_ssrf_segment() {
         fetcher,
         HlsStreamRequest {
             playlist: evil,
+            declared_container: None,
             offset: Duration::ZERO,
             headers: Secret::new(Vec::new()),
-            refresh_manifest_url: None,
+            refresher: HlsRefresher::None,
         },
     )
     .expect("open evil stream");

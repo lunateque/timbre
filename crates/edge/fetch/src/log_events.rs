@@ -14,3 +14,9 @@ pub const FETCH_FAILED: LogEvent = LogEvent::new("fetch.failed");
 
 /// An outbound fetch followed an HTTP redirect hop.
 pub const FETCH_REDIRECT: LogEvent = LogEvent::new("fetch.redirect");
+
+/// An outbound fetch opened an HTTP CONNECT or `SOCKS5h` tunnel via an admin proxy.
+pub const FETCH_PROXY_TUNNEL: LogEvent = LogEvent::new("fetch.proxy_tunnel");
+
+/// An active HLS stream re-resolved its manifest after an upstream expiry status.
+pub const FETCH_HLS_REFRESH: LogEvent = LogEvent::new("fetch.hls_refresh");
