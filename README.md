@@ -11,13 +11,13 @@ running without it.
 
 > **Phase 1 complete.** Library scanning, folder browsing, per-device keys, listening activity, playlists, pure-Rust
 > transcoding, the OpenSubsonic API (with removable legacy XML/MD5 support), built-in post-quantum HTTPS (`X25519MLKEM768`,
-> automatic Let's Encrypt ACME) and `timbre init` all run today. Follow what comes next at [timbre.page](https://timbre.page).
+> automatic Let's Encrypt ACME) and `timbre init` all run today.
 
 ## Modules
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://timbre.page/assets/readme/bank-dark.svg">
-  <img alt="Timbre's modules as a bank of keys; lit keys are built. The current list is on timbre.page." src="https://timbre.page/assets/readme/bank-light.svg" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/bank-dark.svg">
+  <img alt="Timbre's modules as a bank of keys; lit keys are built." src="docs/readme/bank-light.svg" width="100%">
 </picture>
 
 Each module is a crate that registers with the kernel and talks to the others only through signals and ports the
