@@ -1,0 +1,55 @@
+# timbre-edge-fetch
+
+## Purpose
+
+Outbound DNS-pinned, SSRF-guarded HTTP/HTTPS fetcher and pure HLS media-playlist
+parser/streamer for Timbre remote providers, artwork fetching and internet radio.
+
+- Enforces HTTPS-only by default (`FetchPolicy::allow_http` defaults to `false`),
+  strict destination port allowlisting (`443`, plus `80` when HTTP is enabled and
+  any explicitly listed `allowed_ports`), and optional exact / `*.domain.tld`
+  host allowlisting (`fetch_hosts`).
+- Rejects all non-global IPv4 and IPv6 ranges (RFC 1918, loopback, link-local,
+  cloud metadata `169.254.169.254`, CGNAT, ULA, multicast, reserved/broadcast,
+  IPv4-mapped `::ffff:0:0/96` unwrapped, NAT64 `64:ff9b::/96` unwrapped).
+- Resolves DNS once per hop via `tokio::net::lookup_host`, rejects the hop if
+  ANY resolved address is forbidden, pins the first verified `SocketAddr`, and
+  connects `tokio::net::TcpStream::connect(pinned_addr)` directly without
+  connector-side DNS re-resolution.
+- Wraps HTTPS connections directly with `tokio-rustls` (`webpki-roots` +
+  `aws-lc-rs`, explicit SNI `ServerName`) and `hyper::client::conn::http1`.
+- Follows at most 5 redirect hops (`301`, `302`, `303`, `307`, `308`),
+  re-running URL, port, host allowlist and DNS-pinned SSRF checks on every hop,
+  and strips all plugin-supplied headers on cross-origin redirects.
+- Filters forbidden hop-by-hop/framing/`proxy-*` plugin headers, rejects CR/LF,
+  caps plugin headers at 8 KiB, stores plugin headers in `Secret`, and never
+  logs query strings or headers.
+- Parses HLS media playlists (`parse_media_playlist`), rejects master playlists,
+  live playlists (unless `allow_live` is enabled), and encrypted playlists
+  (`#EXT-X-KEY` with `METHOD != NONE`), computes O(segments) `#EXTINF` seeks
+  (`seek_segment`), and streams raw-copy containers (`Mp3`, `Adts`, `Fmp4` with
+  `#EXT-X-MAP` prepended) through the same SSRF-guarded `Fetcher` with
+  `FormatChanged` detection on playlist refresh.
+
+## Ports
+
+None; provides outbound HTTP/HTTPS fetching (`Fetcher`) and HLS helpers to edge
+crates and modules.
+
+## Signals
+
+None.
+
+## Log events
+
+`fetch.completed`, `fetch.blocked`, `fetch.failed`, `fetch.redirect`.
+
+## Failures
+
+`fetch.invalid_url`, `fetch.scheme_forbidden`, `fetch.port_forbidden`,
+`fetch.host_forbidden`, `fetch.address_forbidden`, `fetch.dns_failed`,
+`fetch.invalid_header`, `fetch.too_many_redirects`, `fetch.connect_failed`,
+`fetch.tls_failed`, `fetch.timeout`, `fetch.response_too_large`,
+`fetch.upstream_error`, `fetch.playlist_invalid`,
+`fetch.master_playlist_unsupported`, `fetch.live_playlist_unsupported`,
+`fetch.drm_encrypted`, `fetch.unsupported_container`, `fetch.format_changed`.

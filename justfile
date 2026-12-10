@@ -9,6 +9,10 @@ ci:
     cargo deny --locked check
     cargo machete
     typos
+    cargo fmt --all --manifest-path plugin-sdk/Cargo.toml --check
+    cargo clippy --manifest-path plugin-sdk/Cargo.toml --all-targets --locked -- -D warnings
+    cargo test --manifest-path plugin-sdk/Cargo.toml --locked
+    cargo build --manifest-path plugin-sdk/Cargo.toml --bin provider-fixture --locked
     cargo test --workspace --all-features --locked
     # The fuzz smoke on stable: the corpus (seeds and regression fixtures)
     # replayed through the target functions. The nightly `cargo fuzz` run

@@ -2138,6 +2138,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "timbre-edge-fetch"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "rustls-pki-types",
+ "timbre-kernel",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots",
+]
+
+[[package]]
 name = "timbre-edge-fswatch"
 version = "0.0.0"
 dependencies = [
@@ -2171,6 +2189,18 @@ dependencies = [
  "image",
  "timbre-kernel",
  "xxhash-rust",
+]
+
+[[package]]
+name = "timbre-edge-plugin"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "serde",
+ "serde_json",
+ "sha2",
+ "timbre-kernel",
+ "tokio",
 ]
 
 [[package]]

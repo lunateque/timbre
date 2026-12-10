@@ -1,0 +1,41 @@
+//! Framed multiplexed stdio host and process supervisor for out-of-process
+//! `timbre-provider-v1` music provider plugins.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+pub mod checksum;
+pub mod credit;
+pub mod failures;
+pub mod frame;
+#[cfg(feature = "fuzzing")]
+pub mod fuzzing;
+pub mod log_events;
+pub mod protocol;
+pub mod rpc;
+pub mod stderr;
+pub mod supervisor;
+pub mod transport;
+
+pub use checksum::{Sha256Pin, verify_binary_sha256};
+pub use credit::{
+    CANCEL_GRACE_PERIOD, CreditTracker, DataAction, INITIAL_WINDOW, MAX_CONCURRENT_DATA_STREAMS,
+    WINDOW_REFILL_THRESHOLD,
+};
+pub use failures::{PluginFailure, ProtocolViolation};
+pub use frame::{
+    FLAG_END, Frame, FrameHeader, FrameType, HEADER_LEN, HELLO_MAGIC, MAX_CONTROL_FRAME,
+    MAX_DATA_FRAME, PROTOCOL_VERSION, decode_frame, decode_header, encode_frame, read_frame,
+    write_frame,
+};
+pub use protocol::{
+    CredentialsUpdate, GoAwayPayload, HostHello, PluginCapability, PluginHello, WireAuthKind,
+    WireDelivery,
+};
+pub use rpc::{CredentialsCallback, DataStream, ErrEnvelope, PluginAccount, ReqEnvelope};
+pub use stderr::{MAX_STDERR_LINE_BYTES, STDERR_RATE_LIMIT_PER_SEC, StderrRateLimiter};
+pub use supervisor::{
+    BoxAsyncRead, BoxAsyncWrite, ChildHandle, CommandLauncher, PluginClient, PluginConfig,
+    PluginLauncher, PluginSupervisor, SpawnedPlugin, backoff_for_attempt,
+};
+pub use transport::{DisconnectReason, HandshakeParams, PluginTransport};

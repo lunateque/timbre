@@ -1,0 +1,6 @@
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-KEY:METHOD=AES-128,URI="https://cdn.example.com/key"
+#EXTINF:10.0,
+enc-0.ts
+#EXT-X-ENDLIST

@@ -1,0 +1,43 @@
+# plugin-sdk
+
+## Purpose
+
+Standalone child-process SDK (`timbre-provider-sdk`) and runnable test fixture
+(`provider-fixture`) for out-of-process `timbre-provider-v1` music provider
+plugins.
+
+This directory is its own Cargo workspace (own `[workspace]`, own `Cargo.lock`,
+own `rust-toolchain.toml`) excluded from the root `timbre` workspace. The host
+workspace enforces `#![forbid(unsafe_code)]`, while child plugins require a
+small audited OS FFI shim (`src/sys.rs`) to:
+
+- duplicate inherited `stdin` and `stdout` into private non-inheritable IPC
+  handles and redirect process `stdout` (POSIX fd 1, Windows `STD_OUTPUT_HANDLE`,
+  and CRT fd 1) onto `stderr` so rogue library writes cannot corrupt the framed
+  binary IPC stream;
+- attach a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), Linux
+  `PR_SET_PDEATHSIG(SIGKILL)`, or Unix process group so grandchildren such as
+  `yt-dlp` or `ffmpeg` terminate when the plugin exits.
+
+The runtime implements the 12-byte little-endian `timbre-provider-v1` framing
+protocol over pure standard-library threads: a two-queue priority writer
+(control frames always ahead of `Data` frames capped at 16 KiB), a dedicated
+`stdin` reader thread that answers `Ping` directly and exits immediately on
+`stdin` EOF, and a credit-aware `DataWriter` driven by `Window` and `Cancel`
+frames.
+
+## Ports
+
+None. Plugins are external child processes communicating solely over the
+`timbre-provider-v1` framed stdio wire protocol hosted by `crates/edge/plugin`.
+
+## Signals
+
+None.
+
+## Failures
+
+Protocol framing and I/O errors surface as `FrameError` and `std::io::Error`
+on the wire layer. Application-level request failures serialize into `Err`
+frames (`PluginError` with stable `code`, user-safe `message`, and `retryable`
+boolean) without crashing the plugin process.

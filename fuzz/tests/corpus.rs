@@ -142,3 +142,13 @@ fn subsonic_xml_seeds_hold_their_invariants() {
 fn x509_validity_seeds_hold_their_invariants() {
     replay("x509_validity", timbre_fuzz::x509_validity);
 }
+
+#[test]
+fn provider_frame_seeds_hold_their_invariants() {
+    replay("provider_frame", timbre_fuzz::provider_frame);
+}
+
+#[test]
+fn hls_m3u8_seeds_hold_their_invariants() {
+    replay("hls_m3u8", timbre_fuzz::hls_m3u8);
+}

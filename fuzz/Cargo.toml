@@ -35,8 +35,10 @@ libfuzzer-sys = { version = "0.4.13", optional = true }
 timbre-auth = { path = "../crates/modules/auth", features = ["fuzzing"] }
 timbre-edge-byteserve = { path = "../crates/edge/byteserve", features = ["fuzzing"] }
 timbre-edge-codec = { path = "../crates/edge/codec", features = ["fuzzing"] }
+timbre-edge-fetch = { path = "../crates/edge/fetch", features = ["fuzzing"] }
 timbre-edge-http = { path = "../crates/edge/http", features = ["fuzzing"] }
 timbre-edge-image = { path = "../crates/edge/image", features = ["fuzzing"] }
+timbre-edge-plugin = { path = "../crates/edge/plugin", features = ["fuzzing"] }
 timbre-edge-subsonic = { path = "../crates/edge/subsonic", features = ["fuzzing"] }
 timbre-edge-tags = { path = "../crates/edge/tags", features = ["fuzzing"] }
 timbre-edge-tls = { path = "../crates/edge/tls", default-features = false, features = ["graviola", "fuzzing"] }
@@ -176,6 +178,22 @@ bench = false
 [[bin]]
 name = "x509_validity"
 path = "fuzz_targets/x509_validity.rs"
+required-features = ["fuzz-targets"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "provider_frame"
+path = "fuzz_targets/provider_frame.rs"
+required-features = ["fuzz-targets"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hls_m3u8"
+path = "fuzz_targets/hls_m3u8.rs"
 required-features = ["fuzz-targets"]
 test = false
 doc = false

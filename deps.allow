@@ -2,11 +2,11 @@
 # Transitive crates are not listed here; deny.toml gates them by licenses, bans, sources, advisories.
 # Only crates under crates/edge/ and xtask may depend on the crates listed here.
 ra-ap-rustc_lexer the lexer of rustc itself, so xtask reads Rust source exactly as the compiler does
-serde_json reads cargo metadata in xtask, encodes typed catalog values for SQLite and serializes OpenSubsonic JSON in edge/subsonic
+serde_json reads cargo metadata in xtask, encodes typed catalog values for SQLite, serializes OpenSubsonic JSON in edge/subsonic and frames provider RPCs in edge/plugin
 serde derives edge configuration, persisted native tag data and OpenSubsonic wire models in edge/subsonic
 toml the config file format: it keeps a value tree, so environment overrides merge before deserialization
 tokio the multi-thread executor behind the serving runtime, its timers and its signals
-hyper the HTTP/1.1 and HTTP/2 server implementation edge/http drives
+hyper the HTTP/1.1 and HTTP/2 server implementation edge/http drives and the HTTP/1.1 client over pinned sockets in edge/fetch
 hyper-util the auto protocol-selection server connection and tokio glue for hyper
 http the shared request/response value types hyper speaks
 http-body the body trait hyper sends and receives over
@@ -36,9 +36,9 @@ rusty_mp3 encodes streaming CBR MP3 output and parses Layer III frame headers in
 rusty_aac encodes streaming AAC-LC ADTS output and parses ADTS frame headers in edge/codec
 rustls terminates TLS 1.3 (and optional TLS 1.2) in edge/tls with pluggable post-quantum crypto providers
 rustls-pki-types parses PEM/DER certificate chains and private keys in edge/tls without extra PEM crates
-tokio-rustls integrates rustls handshakes and LazyConfigAcceptor with Tokio TCP streams in edge/tls
+tokio-rustls integrates rustls handshakes and LazyConfigAcceptor with Tokio TCP streams in edge/tls and outbound TLS in edge/fetch
 rustls-graviola primary post-quantum TLS crypto provider on AVX2/ARMv8-CE CPUs in edge/tls
 instant-acme RFC 8555 ACME client for automatic TLS certificate issuance and renewal in edge/tls
 rcgen generates self-signed certificates and TLS-ALPN-01 acmeIdentifier challenge certificates in edge/tls
 hyper-rustls HTTPS connector driving outbound ACME directory calls over Timbre's selected CryptoProvider in edge/tls
-webpki-roots Mozilla root CA trust anchors for outbound ACME HTTPS verification in edge/tls
+webpki-roots Mozilla root CA trust anchors for outbound HTTPS verification in edge/tls (ACME) and edge/fetch
