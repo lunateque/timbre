@@ -2030,6 +2030,7 @@ dependencies = [
  "timbre-edge-sqlite",
  "timbre-edge-subsonic",
  "timbre-edge-tls",
+ "timbre-entities",
  "timbre-folders",
  "timbre-hello",
  "timbre-kernel",
@@ -2275,6 +2276,15 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "webpki-roots",
+]
+
+[[package]]
+name = "timbre-entities"
+version = "0.0.0"
+dependencies = [
+ "timbre-edge-config",
+ "timbre-edge-sqlite",
+ "timbre-kernel",
 ]
 
 [[package]]

@@ -11,6 +11,7 @@ use timbre_kernel::{Fallible, Registry};
         feature = "audit",
         feature = "auth",
         feature = "auth_guard",
+        feature = "entities",
         feature = "folders",
         feature = "hello",
         feature = "library",
@@ -37,6 +38,8 @@ pub(crate) fn registry() -> Fallible<Registry> {
     let registry = registry.module("auth", timbre_auth::register)?;
     #[cfg(feature = "auth_guard")]
     let registry = registry.module("auth_guard", timbre_auth_guard::register)?;
+    #[cfg(feature = "entities")]
+    let registry = registry.module("entities", timbre_entities::register)?;
     #[cfg(feature = "folders")]
     let registry = registry.module("folders", timbre_folders::register)?;
     #[cfg(feature = "hello")]

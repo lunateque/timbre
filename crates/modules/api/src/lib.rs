@@ -6,6 +6,7 @@ mod activity;
 mod art;
 mod browse;
 mod config;
+mod entities;
 pub mod failures;
 mod folders;
 pub mod log_events;
@@ -63,8 +64,9 @@ const AUTHED_ROUTES: &[(Method, &str, RouteHandler)] = &[
     // Auth.
     (Method::Get, "/api/v1/auth/me", system::me),
     (Method::Post, "/api/v1/auth/logout", system::logout),
-    // Delta sync.
+    // Delta sync & federated entities.
     (Method::Get, "/api/v1/sync", sync::sync),
+    (Method::Get, "/api/v1/entities", entities::batch),
     // Browsing, search & scan.
     (Method::Get, "/api/v1/albums", browse::albums),
     (Method::Get, "/api/v1/albums/{id}", browse::album),

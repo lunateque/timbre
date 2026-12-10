@@ -2,6 +2,7 @@
 
 use crate::model_activity::{BookmarkWire, PlayQueueWire, PlaylistSummaryWire};
 use crate::model_catalog::{AlbumWire, ArtistWire, TrackWire};
+use crate::model_entities::EntitySyncWire;
 use serde::Serialize;
 
 /// Deleted catalog entity reported in a delta sync page.
@@ -148,4 +149,7 @@ pub struct SyncResponseWire {
     /// Activity delta page, when requested or available during full bootstrap.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub activity: Option<ActivitySyncWire>,
+    /// Federated remote entities delta page, when explicitly requested via `entities_since`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entities: Option<EntitySyncWire>,
 }

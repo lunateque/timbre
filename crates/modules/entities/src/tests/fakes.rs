@@ -1,0 +1,311 @@
+//! Test doubles for `timbre-entities` unit tests.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use timbre_edge_sqlite::SharedDatabase;
+use timbre_kernel::entity::{
+    AccountView, Delivery, EntityKind, EntityRef, EntitySnapshot, ProviderAccountState, ProviderId,
+    SnapshotScope,
+};
+use timbre_kernel::identity::UserName;
+use timbre_kernel::page::{Page, PageRequest};
+use timbre_kernel::playlists::{
+    CreatePlaylist, PlaylistDetail, PlaylistSummary, PlaylistSyncPage, Playlists, UpdatePlaylist,
+};
+use timbre_kernel::providers::{
+    AppleSession, FormatPref, LinkCompletion, LinkStart, Opened, ProviderHealth, ProviderItem,
+    ProviderSearchPage, ProviderStatus, Providers, StreamHead,
+};
+use timbre_kernel::testing::Shared;
+use timbre_kernel::{
+    BoxFuture, Ctx, Fallible, Format, LogFilter, Logger, Port, Registry, Resources, SyncCursor,
+    ThreadRuntime,
+};
+
+pub(super) struct TempDir(PathBuf);
+
+impl TempDir {
+    pub(super) fn new(label: &str) -> Self {
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "timbre-entities-test-{label}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        Self(dir)
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(super) struct StubProviders {
+    cached: Mutex<HashMap<String, ProviderItem>>,
+    fetchable: Mutex<HashMap<String, ProviderItem>>,
+    pub(super) linked_alice: AtomicBool,
+    pub(super) remembered_art: AtomicUsize,
+}
+
+impl Port for StubProviders {}
+
+impl StubProviders {
+    pub(super) fn new() -> Self {
+        let mut cached = HashMap::new();
+        let mut fetchable = HashMap::new();
+        let sc = ProviderId::parse("sc").expect("sc");
+        cached.insert(
+            "sc~t1".to_owned(),
+            mk_item(&sc, "t1", "Cached Track", Delivery::Bytes),
+        );
+        fetchable.insert(
+            "sc~t2".to_owned(),
+            mk_item(&sc, "t2", "Fetched Track", Delivery::Timed),
+        );
+        fetchable.insert(
+            "sc~t3".to_owned(),
+            mk_item(&sc, "t3", "Third Track", Delivery::Bytes),
+        );
+        fetchable.insert(
+            "sc~drm".to_owned(),
+            mk_item(&sc, "drm", "DRM Track", Delivery::ClientDrm),
+        );
+        Self {
+            cached: Mutex::new(cached),
+            fetchable: Mutex::new(fetchable),
+            linked_alice: AtomicBool::new(true),
+            remembered_art: AtomicUsize::new(0),
+        }
+    }
+}
+
+fn mk_item(provider: &ProviderId, native: &str, title: &str, delivery: Delivery) -> ProviderItem {
+    ProviderItem {
+        entity_ref: EntityRef::remote(provider.clone(), EntityKind::Track, native).expect("ref"),
+        snapshot: EntitySnapshot {
+            title: title.to_owned(),
+            duration_ms: Some(180_000),
+            art_id: Some("pa~0123456789abcdef0123456789abcdef".to_owned()),
+            ..EntitySnapshot::default()
+        },
+        delivery,
+        scope: SnapshotScope::Public,
+        art_key: Some(format!("art_{native}")),
+        art_url: None,
+        art_url_expires_at_ms: None,
+    }
+}
+
+impl Providers for StubProviders {
+    fn status(&self, _: &Ctx, _: &UserName) -> BoxFuture<Fallible<Vec<ProviderStatus>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn begin_link(
+        &self,
+        _: &Ctx,
+        _: &UserName,
+        _: &ProviderId,
+        _: Option<&str>,
+    ) -> BoxFuture<Fallible<LinkStart>> {
+        Box::pin(async { unreachable!() })
+    }
+    fn complete_link(
+        &self,
+        _: &Ctx,
+        _: &UserName,
+        _: &ProviderId,
+        _: LinkCompletion,
+    ) -> BoxFuture<Fallible<ProviderStatus>> {
+        Box::pin(async { unreachable!() })
+    }
+    fn unlink(&self, _: &Ctx, _: &UserName, _: &ProviderId) -> BoxFuture<Fallible> {
+        Box::pin(async { Ok(()) })
+    }
+    fn search(
+        &self,
+        _: &Ctx,
+        _: &UserName,
+        _: &ProviderId,
+        _: String,
+        _: usize,
+        _: usize,
+    ) -> BoxFuture<Fallible<ProviderSearchPage>> {
+        Box::pin(async { unreachable!() })
+    }
+    fn fetch(
+        &self,
+        _: &Ctx,
+        _: &UserName,
+        refs: Vec<EntityRef>,
+    ) -> BoxFuture<Fallible<Vec<ProviderItem>>> {
+        let items: Vec<ProviderItem> = {
+            let map = self.fetchable.lock().expect("lock");
+            refs.iter()
+                .filter_map(|r| map.get(&r.encode_wire()).cloned())
+                .collect()
+        };
+        Box::pin(async move { Ok(items) })
+    }
+    fn collections(
+        &self,
+        _: &Ctx,
+        _: &UserName,
+        _: &ProviderId,
+        _: PageRequest<'_>,
+    ) -> BoxFuture<Fallible<Page<ProviderItem>>> {
+        Box::pin(async { unreachable!() })
+    }
+    fn collection_items(
+        &self,
+        _: &Ctx,
+        _: &UserName,
+        _: EntityRef,
+        _: PageRequest<'_>,
+    ) -> BoxFuture<Fallible<Page<ProviderItem>>> {
+        Box::pin(async { unreachable!() })
+    }
+    fn probe_head(
+        &self,
+        _: &Ctx,
+        _: &UserName,
+        _: EntityRef,
+        _: Vec<FormatPref>,
+    ) -> BoxFuture<Fallible<StreamHead>> {
+        Box::pin(async { unreachable!() })
+    }
+    fn open(
+        &self,
+        _: &Ctx,
+        _: &UserName,
+        _: EntityRef,
+        _: Vec<FormatPref>,
+        _: Duration,
+    ) -> BoxFuture<Fallible<Opened>> {
+        Box::pin(async { unreachable!() })
+    }
+    fn account_view(&self, user: &UserName) -> AccountView {
+        AccountView {
+            providers: vec![ProviderAccountState {
+                provider: ProviderId::parse("sc").expect("sc"),
+                health: ProviderHealth::Ready,
+                linked: user.as_str() == "alice" && self.linked_alice.load(Ordering::SeqCst),
+                requires_account: true,
+            }],
+        }
+    }
+    fn cached_snapshot(&self, _: &UserName, entity_ref: &EntityRef) -> Option<ProviderItem> {
+        self.cached
+            .lock()
+            .expect("lock")
+            .get(&entity_ref.encode_wire())
+            .cloned()
+    }
+    fn remember_art(&self, _: &Ctx, _: &ProviderItem) -> Fallible {
+        self.remembered_art.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+    fn apple_session(&self, _: &Ctx, _: &UserName) -> BoxFuture<Fallible<AppleSession>> {
+        Box::pin(async { unreachable!() })
+    }
+}
+
+pub(super) struct StubPlaylists(pub(super) Mutex<Vec<String>>);
+impl Port for StubPlaylists {}
+
+impl Playlists for StubPlaylists {
+    fn list(
+        &self,
+        _: &Ctx,
+        _: &UserName,
+        _: Option<&UserName>,
+        _: PageRequest<'_>,
+    ) -> Fallible<Page<PlaylistSummary>> {
+        unreachable!()
+    }
+    fn get(&self, _: &Ctx, _: &UserName, _: &str, _: PageRequest<'_>) -> Fallible<PlaylistDetail> {
+        unreachable!()
+    }
+    fn create(&self, _: &Ctx, _: &UserName, _: &CreatePlaylist<'_>) -> Fallible<PlaylistSummary> {
+        unreachable!()
+    }
+    fn update(
+        &self,
+        _: &Ctx,
+        _: &UserName,
+        _: &str,
+        _: &UpdatePlaylist<'_>,
+    ) -> Fallible<PlaylistSummary> {
+        unreachable!()
+    }
+    fn delete(&self, _: &Ctx, _: &UserName, _: &str) -> Fallible {
+        unreachable!()
+    }
+    fn sync_since(
+        &self,
+        _: &Ctx,
+        _: &UserName,
+        _: SyncCursor,
+        _: usize,
+    ) -> Fallible<PlaylistSyncPage> {
+        unreachable!()
+    }
+    fn referenced_tracks(
+        &self,
+        _: &Ctx,
+        _: &UserName,
+        candidates: &[&str],
+    ) -> Fallible<Vec<String>> {
+        let kept = self.0.lock().expect("lock");
+        Ok(candidates
+            .iter()
+            .filter(|id| kept.iter().any(|k| k == **id))
+            .map(|id| (*id).to_owned())
+            .collect())
+    }
+}
+
+pub(super) fn setup(
+    label: &str,
+) -> (
+    TempDir,
+    Arc<timbre_kernel::Kernel>,
+    Arc<StubProviders>,
+    Arc<StubPlaylists>,
+) {
+    let dir = TempDir::new(label);
+    let providers = Arc::new(StubProviders::new());
+    let playlists = Arc::new(StubPlaylists(Mutex::new(Vec::new())));
+    let mut reg = Registry::new()
+        .module("entities", crate::register)
+        .expect("register");
+    reg.provide::<dyn Providers>(Arc::clone(&providers) as Arc<dyn Providers>)
+        .expect("providers");
+    reg.provide::<dyn Playlists>(Arc::clone(&playlists) as Arc<dyn Playlists>)
+        .expect("playlists");
+    let res = Resources::new()
+        .with(Arc::new(SharedDatabase::new(
+            dir.path().join("timbre.db"),
+            |_, _| Ok(()),
+        )))
+        .expect("db");
+    let logger = Logger::new(
+        LogFilter::parse("warn").unwrap_or_default(),
+        Format::Json,
+        Box::new(Shared::default()),
+        timbre_kernel::testing::fixed,
+    );
+    let kernel = reg.finish_with_resources(logger, Arc::new(ThreadRuntime::new()), res);
+    kernel.check_config().expect("config");
+    (dir, kernel, providers, playlists)
+}

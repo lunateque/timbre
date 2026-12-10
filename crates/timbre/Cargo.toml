@@ -21,6 +21,7 @@ timbre-edge-http.workspace = true
 timbre-edge-runtime.workspace = true
 timbre-edge-sqlite.workspace = true
 timbre-edge-tls.workspace = true
+timbre-entities = { workspace = true, optional = true }
 timbre-folders = { workspace = true, optional = true }
 timbre-hello = { workspace = true, optional = true }
 timbre-library = { workspace = true, optional = true }
@@ -36,12 +37,13 @@ timbre-edge-crypto.workspace = true
 timbre-edge-subsonic.workspace = true
 
 [features]
-default = ["activity", "api", "audit", "auth", "auth_guard", "folders", "hello", "library", "playlists", "providers", "stream", "subsonic", "subsonic_legacy"]
+default = ["activity", "api", "audit", "auth", "auth_guard", "entities", "folders", "hello", "library", "playlists", "providers", "stream", "subsonic", "subsonic_legacy"]
 activity = ["dep:timbre-activity"]
 api = ["dep:timbre-api"]
 audit = ["dep:timbre-audit"]
 auth = ["dep:timbre-auth"]
 auth_guard = ["dep:timbre-auth_guard"]
+entities = ["dep:timbre-entities"]
 folders = ["dep:timbre-folders"]
 hello = ["dep:timbre-hello"]
 library = ["dep:timbre-library"]

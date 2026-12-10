@@ -10,6 +10,7 @@ use timbre_kernel::artwork::Artwork;
 use timbre_kernel::catalog::Catalog;
 use timbre_kernel::credential::CredentialKind;
 use timbre_kernel::directory::{DeviceControl, Directory};
+use timbre_kernel::entities::Entities;
 use timbre_kernel::folders::Folders;
 use timbre_kernel::http::{Request, Response};
 use timbre_kernel::media::Media;
@@ -63,6 +64,9 @@ pub(crate) fn capabilities(ctx: Ctx, _req: Request) -> BoxFuture<Fallible<Respon
         }
         if ports.get::<dyn RemoteArtwork>().is_some() {
             modules.push("remote_artwork");
+        }
+        if ports.get::<dyn Entities>().is_some() {
+            modules.push("entities");
         }
 
         let transcode_codecs = if has_media {

@@ -3,10 +3,12 @@
 use crate::support::{ApiError, actor, blocking_response};
 use timbre_edge_api::convert::{activity_sync_wire, catalog_sync_wire, playlist_sync_wire};
 use timbre_edge_api::envelope::json_ok;
+use timbre_edge_api::model_entities::entity_sync_wire;
 use timbre_edge_api::model_sync::SyncResponseWire;
 use timbre_edge_api::params;
 use timbre_kernel::activity::Activity;
 use timbre_kernel::catalog::Catalog;
+use timbre_kernel::entities::Entities;
 use timbre_kernel::http::{Request, Response};
 use timbre_kernel::playlists::Playlists;
 use timbre_kernel::{BoxFuture, Ctx, Fallible, MAX_PAGE_LIMIT, SyncCursor};
@@ -24,6 +26,7 @@ pub(crate) fn sync(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
         let catalog_since = params::opt_sync_cursor(req, "catalog_since")?;
         let playlists_since = params::opt_sync_cursor(req, "playlists_since")?;
         let activity_since = params::opt_sync_cursor(req, "activity_since")?;
+        let entities_since = params::opt_sync_cursor(req, "entities_since")?;
         let limit = params::opt_usize(req, "limit")?.unwrap_or(MAX_PAGE_LIMIT);
         if limit == 0 || limit > MAX_PAGE_LIMIT {
             return Err(ApiError::invalid_param(
@@ -31,8 +34,10 @@ pub(crate) fn sync(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
             ));
         }
 
-        let explicit =
-            catalog_since.is_some() || playlists_since.is_some() || activity_since.is_some();
+        let explicit = catalog_since.is_some()
+            || playlists_since.is_some()
+            || activity_since.is_some()
+            || entities_since.is_some();
 
         let catalog = match (catalog_since, ctx.ports().get::<dyn Catalog>()) {
             (Some(cursor), Some(port)) => {
@@ -81,10 +86,21 @@ pub(crate) fn sync(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
             (None, _) => None,
         };
 
+        let entities = match (entities_since, ctx.ports().get::<dyn Entities>()) {
+            (Some(cursor), Some(port)) => Some(entity_sync_wire(
+                port.sync_since(ctx, &user, cursor, limit)?,
+            )),
+            (Some(_), None) => {
+                return Err(ApiError::unavailable("Entities service is not available."));
+            }
+            (None, _) => None,
+        };
+
         Ok(json_ok(&SyncResponseWire {
             catalog,
             playlists,
             activity,
+            entities,
         }))
     })
 }
