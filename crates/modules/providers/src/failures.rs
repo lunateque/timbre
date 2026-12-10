@@ -1,6 +1,7 @@
 //! Failure codes and typed failures for the `providers` module.
 
 use std::fmt;
+use timbre_edge_plugin::UnavailableReason;
 use timbre_kernel::{Failure, FailureCode};
 
 /// Module was invoked before configuration or database wiring completed.
@@ -27,6 +28,12 @@ pub const BUSY: FailureCode = FailureCode::new("providers.busy");
 pub const BAD_REQUEST: FailureCode = FailureCode::new("providers.bad_request");
 /// Remote artwork download or re-encoding failed.
 pub const ART_FETCH_FAILED: FailureCode = FailureCode::new("providers.art_fetch_failed");
+/// Requested remote track is unavailable (DRM, preview-only, geo, or removed).
+pub const TRACK_UNAVAILABLE: FailureCode = FailureCode::new("providers.track_unavailable");
+/// Remote audio stream changed format, length, or validator mid-playback.
+pub const FORMAT_CHANGED: FailureCode = FailureCode::new("providers.format_changed");
+/// Upstream media origin returned an unexpected HTTP response.
+pub const UPSTREAM_ERROR: FailureCode = FailureCode::new("providers.upstream_error");
 /// Internal failure inside the providers module.
 pub const INTERNAL: FailureCode = FailureCode::new("providers.internal");
 
@@ -57,6 +64,15 @@ pub enum ProvidersFailure {
     BadRequest(&'static str),
     /// Remote artwork upstream fetch or image decode failed.
     ArtFetchFailed(String),
+    /// Remote track cannot be streamed for a closed structured reason.
+    TrackUnavailable {
+        /// Closed unavailability classification (`drm`, `preview_only`, `geo`, `removed`).
+        reason: UnavailableReason,
+    },
+    /// Upstream audio stream changed format, byte size, or validator mid-playback.
+    FormatChanged(String),
+    /// Upstream media server returned an unexpected HTTP status or framing error.
+    UpstreamError(String),
     /// Unexpected internal error.
     Internal(String),
 }
@@ -83,6 +99,11 @@ impl fmt::Display for ProvidersFailure {
             }
             Self::Busy => f.write_str("too many concurrent streams for this provider"),
             Self::ArtFetchFailed(reason) => write!(f, "remote artwork fetch failed: {reason}"),
+            Self::TrackUnavailable { reason } => {
+                write!(f, "remote track unavailable ({})", reason.as_str())
+            }
+            Self::FormatChanged(reason) => write!(f, "remote stream format changed: {reason}"),
+            Self::UpstreamError(reason) => write!(f, "upstream media error: {reason}"),
             Self::Internal(reason) => write!(f, "providers internal error: {reason}"),
         }
     }
@@ -103,6 +124,9 @@ impl Failure for ProvidersFailure {
             Self::Busy => BUSY,
             Self::BadRequest(_) => BAD_REQUEST,
             Self::ArtFetchFailed(_) => ART_FETCH_FAILED,
+            Self::TrackUnavailable { .. } => TRACK_UNAVAILABLE,
+            Self::FormatChanged(_) => FORMAT_CHANGED,
+            Self::UpstreamError(_) => UPSTREAM_ERROR,
             Self::Internal(_) => INTERNAL,
         }
     }
@@ -115,7 +139,9 @@ impl Failure for ProvidersFailure {
             Self::Unavailable(_) | Self::VaultUnavailable(_) | Self::Busy => 503,
             Self::RelinkRequired(_) => 401,
             Self::NotSupported(_) => 501,
-            Self::ArtFetchFailed(_) => 502,
+            Self::ArtFetchFailed(_) | Self::UpstreamError(_) => 502,
+            Self::TrackUnavailable { reason } => reason.http_status(),
+            Self::FormatChanged(_) => 409,
         }
     }
 
@@ -131,6 +157,22 @@ impl Failure for ProvidersFailure {
             Self::NotFound(msg) | Self::NotSupported(msg) | Self::BadRequest(msg) => msg,
             Self::Busy => "Too many concurrent streams are open for this provider.",
             Self::ArtFetchFailed(_) => "Remote artwork could not be loaded.",
+            Self::TrackUnavailable { reason } => match reason {
+                UnavailableReason::Drm => {
+                    "This track is protected by unsupported DRM and cannot be streamed."
+                }
+                UnavailableReason::PreviewOnly => {
+                    "Only a truncated preview is available for this track with the current account."
+                }
+                UnavailableReason::Geo => "This track is unavailable in the server's region.",
+                UnavailableReason::Removed => {
+                    "This track is no longer available from its provider."
+                }
+            },
+            Self::FormatChanged(_) => {
+                "The upstream audio stream changed while playing; please retry playback."
+            }
+            Self::UpstreamError(_) => "The upstream audio server returned an error.",
             Self::Internal(_) => "Provider request failed unexpectedly.",
         }
     }

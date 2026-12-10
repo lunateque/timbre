@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use timbre_edge_config::{Config, ServerSection, serde};
-use timbre_edge_fetch::FetchPolicy;
+use timbre_edge_fetch::{FetchPolicy, is_valid_host_pattern, validate_proxy_url};
 use timbre_edge_plugin::Sha256Pin;
 use timbre_edge_sqlite::SharedDatabase;
 use timbre_kernel::entity::ProviderId;
-use timbre_kernel::{Ctx, Fallible};
+use timbre_kernel::{Ctx, Fallible, Secret};
 
 /// Default key file name inside `[server].data_dir`.
 pub(crate) const DEFAULT_KEY_FILENAME: &str = "providers.key";
@@ -30,6 +30,13 @@ const DEFAULT_MAX_STREAMS_PER_USER: usize = 4;
 #[derive(Clone, Debug)]
 pub struct ArtFetchPolicyOverride(pub FetchPolicy);
 
+/// Test-only kernel resource overriding the outbound [`FetchPolicy`] used by
+/// direct HTTP/HLS remote audio streaming (for example to permit a local
+/// loopback HTTP/HLS fixture server in integration tests).
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct StreamFetchPolicyOverride(pub FetchPolicy);
+
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(crate = "timbre_edge_config::serde", default, deny_unknown_fields)]
 struct RawSection {
@@ -49,6 +56,8 @@ struct RawPluginSection {
     args: Vec<String>,
     env: BTreeMap<String, String>,
     allowed_hosts: Vec<String>,
+    extra_hosts: Vec<String>,
+    proxy_url: Option<String>,
     requires_account: Option<bool>,
 }
 
@@ -61,6 +70,8 @@ pub(crate) struct PluginEntry {
     pub(crate) args: Vec<String>,
     pub(crate) env: Vec<(String, String)>,
     pub(crate) allowed_hosts: Vec<String>,
+    pub(crate) extra_hosts: Vec<String>,
+    pub(crate) proxy_url: Option<Secret<String>>,
     pub(crate) requires_account: bool,
 }
 
@@ -130,30 +141,7 @@ impl Settings {
 
         let mut plugins = Vec::with_capacity(raw.plugins.len());
         for (raw_id, entry) in raw.plugins {
-            let id = ProviderId::parse(&raw_id).map_err(|_| {
-                ProvidersFailure::InvalidConfig(format!("invalid provider id `{raw_id}`")).boxed()
-            })?;
-            if entry.binary.trim().is_empty() {
-                return Err(ProvidersFailure::InvalidConfig(format!(
-                    "provider `{raw_id}` requires a non-empty binary path"
-                ))
-                .boxed());
-            }
-            Sha256Pin::parse_hex(&entry.sha256).map_err(|_| {
-                ProvidersFailure::InvalidConfig(format!(
-                    "provider `{raw_id}` requires a valid 64-hex sha256 pin"
-                ))
-                .boxed()
-            })?;
-            plugins.push(PluginEntry {
-                id,
-                binary: PathBuf::from(entry.binary),
-                sha256: entry.sha256,
-                args: entry.args,
-                env: entry.env.into_iter().collect(),
-                allowed_hosts: entry.allowed_hosts,
-                requires_account: entry.requires_account.unwrap_or(true),
-            });
+            plugins.push(parse_plugin_entry(&raw_id, entry)?);
         }
 
         Ok(Self {
@@ -166,6 +154,61 @@ impl Settings {
             plugins,
         })
     }
+}
+
+fn parse_plugin_entry(raw_id: &str, entry: RawPluginSection) -> Fallible<PluginEntry> {
+    let id = ProviderId::parse(raw_id).map_err(|_| {
+        ProvidersFailure::InvalidConfig(format!("invalid provider id `{raw_id}`")).boxed()
+    })?;
+    if entry.binary.trim().is_empty() {
+        return Err(ProvidersFailure::InvalidConfig(format!(
+            "provider `{raw_id}` requires a non-empty binary path"
+        ))
+        .boxed());
+    }
+    Sha256Pin::parse_hex(&entry.sha256).map_err(|_| {
+        ProvidersFailure::InvalidConfig(format!(
+            "provider `{raw_id}` requires a valid 64-hex sha256 pin"
+        ))
+        .boxed()
+    })?;
+    for host in entry.allowed_hosts.iter().chain(&entry.extra_hosts) {
+        if !is_valid_host_pattern(host) {
+            return Err(ProvidersFailure::InvalidConfig(format!(
+                "provider `{raw_id}` has invalid host allowlist pattern `{host}`"
+            ))
+            .boxed());
+        }
+    }
+    let proxy_url = match entry.proxy_url {
+        Some(raw_proxy) => {
+            validate_proxy_url(&raw_proxy).map_err(|_| {
+                ProvidersFailure::InvalidConfig(format!(
+                    "provider `{raw_id}` has invalid `proxy_url` (must be `http://` or `socks5h://`)"
+                ))
+                .boxed()
+            })?;
+            if entry.allowed_hosts.is_empty() {
+                return Err(ProvidersFailure::InvalidConfig(format!(
+                    "provider `{raw_id}` sets `proxy_url` and must configure explicit `allowed_hosts`"
+                ))
+                .boxed());
+            }
+            Some(Secret::new(raw_proxy))
+        }
+        None => None,
+    };
+    Ok(PluginEntry {
+        id,
+        binary: PathBuf::from(entry.binary),
+        sha256: entry.sha256,
+        args: entry.args,
+        env: entry.env.into_iter().collect(),
+        allowed_hosts: entry.allowed_hosts,
+        extra_hosts: entry.extra_hosts,
+        proxy_url,
+        requires_account: entry.requires_account.unwrap_or(true),
+    })
 }
 
 fn default_data_dir(ctx: &Ctx) -> PathBuf {

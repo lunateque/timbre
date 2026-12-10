@@ -1,0 +1,224 @@
+//! Static deterministic catalog items and locator responses for `provider-fixture`.
+
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicU64, Ordering};
+use timbre_provider_sdk::PluginError;
+
+pub(crate) const FIXTURE_TRACK_SIZE: u64 = 655_360;
+pub(crate) const DEFAULT_TIMED_BYTES: u64 = 65_536;
+pub(crate) const DEFAULT_CRASH_OFFSET: u64 = 32_768;
+
+static LOCATE_GEN: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn strip_prefix(raw: &str) -> &str {
+    raw.strip_prefix("fixture~").unwrap_or(raw)
+}
+
+pub(crate) fn param_str<'a>(params: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|k| params.get(*k).and_then(Value::as_str))
+}
+
+pub(crate) fn param_u64(params: &Value, key: &str) -> Option<u64> {
+    params.get(key).and_then(Value::as_u64)
+}
+
+fn track_item(native: &str, title: &str, dur_ms: u64, num: u32, delivery: &str) -> Value {
+    let (art_key, fmt) = match delivery {
+        "timed" => ("cover_al1", "mp3_128"),
+        "client_drm" => ("cover_drm1", "fixture_cdm"),
+        _ => ("cover_al1", "ogg_vorbis_320"),
+    };
+    json!({
+        "id": format!("fixture~{native}"), "native": native, "kind": "track",
+        "title": title, "artists": [{"id": "fixture~ar1", "name": "Fixture Artist"}],
+        "album_ref": "fixture~al1", "album_name": "Fixture Album",
+        "duration_ms": dur_ms, "isrc": format!("USFXT260000{num}"),
+        "art_key": art_key, "delivery": delivery, "scope": "public",
+        "track_number": num, "disc_number": 1, "year": 2026,
+        "playable_formats": [fmt]
+    })
+}
+
+pub(crate) fn lookup_item(raw: &str) -> Option<Value> {
+    match strip_prefix(raw) {
+        "t1" => Some(track_item("t1", "Fixture Track One", 180_000, 1, "bytes")),
+        "t2" => Some(track_item("t2", "Fixture Timed Track", 210_000, 2, "timed")),
+        "drm1" => Some(track_item(
+            "drm1",
+            "Fixture DRM Track",
+            240_000,
+            3,
+            "client_drm",
+        )),
+        "http1" => Some(track_item(
+            "http1",
+            "Fixture Direct HTTP Track",
+            120_000,
+            4,
+            "bytes",
+        )),
+        "hls1" => Some(track_item(
+            "hls1",
+            "Fixture Direct HLS Track",
+            10_000,
+            5,
+            "timed",
+        )),
+        "hls_drm1" => Some(track_item(
+            "hls_drm1",
+            "Fixture Encrypted HLS Track",
+            10_000,
+            6,
+            "timed",
+        )),
+        "preview1" => Some(track_item(
+            "preview1",
+            "Fixture Preview Only Track",
+            30_000,
+            7,
+            "timed",
+        )),
+        "geo1" => Some(track_item(
+            "geo1",
+            "Fixture Geo Blocked Track",
+            180_000,
+            8,
+            "timed",
+        )),
+        "al1" => Some(json!({
+            "id": "fixture~al1", "native": "al1", "kind": "album", "title": "Fixture Album",
+            "artists": [{"id": "fixture~ar1", "name": "Fixture Artist"}], "duration_ms": 630_000,
+            "isrc": Value::Null, "art_key": "cover_al1", "delivery": "bytes", "scope": "public", "year": 2026
+        })),
+        "pl1" => Some(json!({
+            "id": "fixture~pl1", "native": "pl1", "kind": "playlist", "title": "Fixture Playlist",
+            "artists": [], "art_key": "cover_pl1", "delivery": "bytes", "scope": "account"
+        })),
+        _ => None,
+    }
+}
+
+pub(crate) fn catalog_items(keys: &[&str]) -> Vec<Value> {
+    keys.iter().filter_map(|k| lookup_item(k)).collect()
+}
+
+fn media_base() -> String {
+    std::env::var("TIMBRE_FIXTURE_MEDIA_BASE")
+        .unwrap_or_else(|_| "https://cdn.fixture.invalid".to_owned())
+        .trim_end_matches('/')
+        .to_owned()
+}
+
+pub(crate) fn locate_track(params: &Value) -> Result<Value, PluginError> {
+    let raw = param_str(params, &["native", "id"])
+        .ok_or_else(|| PluginError::invalid_request("missing track native id"))?;
+    let variant_pin = param_str(params, &["variant"]);
+    let seq = LOCATE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+
+    match strip_prefix(raw) {
+        "t1" | "crash_mid" => Ok(json!({
+            "proxied": {
+                "size": FIXTURE_TRACK_SIZE,
+                "format": "ogg_vorbis_320",
+                "mime": "audio/ogg",
+                "container": "ogg",
+                "codec": "vorbis"
+            }
+        })),
+        "drm1" => Ok(json!({
+            "client_drm": {
+                "scheme": "fixture_cdm",
+                "storefront": "us",
+                "catalog_id": "fixture-drm-1"
+            }
+        })),
+        "t2" => Ok(json!({
+            "timed": {
+                "mime": "audio/mpeg",
+                "container": "mp3",
+                "codec": "mp3",
+                "duration_ms": 210_000,
+                "seekable": true
+            }
+        })),
+        "http1" | "hls1" | "hls_drm1" => locate_direct(strip_prefix(raw), variant_pin, seq),
+        "preview1" => {
+            Err(
+                PluginError::new("unavailable.preview_only", "track is preview only", false)
+                    .with_status(409),
+            )
+        }
+        "geo1" => Err(
+            PluginError::new("unavailable.geo", "track is geo restricted", false).with_status(451),
+        ),
+        "bogus_err" => {
+            Err(PluginError::new("custom.spoof", "attempted status spoof", false).with_status(418))
+        }
+        other => Err(PluginError::not_found(format!("unknown track {other}"))),
+    }
+}
+
+fn locate_direct(native: &str, variant_pin: Option<&str>, seq: u64) -> Result<Value, PluginError> {
+    let base = media_base();
+    let pin_q = variant_pin.unwrap_or("none");
+    match native {
+        "http1" => {
+            if let Some(pin) = variant_pin
+                && pin != "v_http_1"
+            {
+                return Err(
+                    PluginError::new("format.mismatch", "unknown variant", false).with_status(409),
+                );
+            }
+            Ok(json!({
+                "http": {
+                    "url": format!("{base}/http1.mp3?gen={seq}&pin={pin_q}"),
+                    "format": "mp3_128",
+                    "variant": "v_http_1",
+                    "mime": "audio/mpeg",
+                    "container": "mp3",
+                    "codec": "mp3",
+                    "bitrate_kbps": 128,
+                    "duration_ms": 120_000,
+                    "expires_at_ms": 4_102_444_800_000_u64
+                }
+            }))
+        }
+        "hls1" => {
+            if let Some(pin) = variant_pin
+                && pin != "v_hls_1"
+            {
+                return Err(
+                    PluginError::new("format.mismatch", "unknown variant", false).with_status(409),
+                );
+            }
+            Ok(json!({
+                "hls": {
+                    "manifest_url": format!("{base}/hls1.m3u8?gen={seq}&pin={pin_q}"),
+                    "format": "mp3_hls",
+                    "variant": "v_hls_1",
+                    "mime": "audio/mpeg",
+                    "container": "mp3",
+                    "codec": "mp3",
+                    "bitrate_kbps": 128,
+                    "duration_ms": 10_000,
+                    "seekable": true,
+                    "expires_at_ms": 4_102_444_800_000_u64
+                }
+            }))
+        }
+        _ => Ok(json!({
+            "hls": {
+                "manifest_url": format!("{base}/hls_drm1.m3u8"),
+                "format": "mp3_hls",
+                "variant": "v_hls_drm",
+                "mime": "audio/mpeg",
+                "container": "mp3",
+                "codec": "mp3",
+                "duration_ms": 10_000,
+                "seekable": true
+            }
+        })),
+    }
+}

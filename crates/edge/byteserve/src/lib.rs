@@ -220,7 +220,8 @@ pub fn serve_transcoded(transcoded: Transcoded, head_only: bool) -> Response {
 }
 
 /// Turn a [`TimedStream`] into an HTTP `200 OK` chunked response carrying
-/// `Accept-Ranges: none`, `Cache-Control: no-store`, and `X-Timbre-Start-Ms`.
+/// `Accept-Ranges: none`, `Cache-Control: no-store`, `X-Timbre-Start-Ms`, and
+/// `X-Timbre-Container`.
 #[must_use]
 pub fn serve_timed(stream: TimedStream) -> Response {
     let start_ms = u64::try_from(stream.actual_start.as_millis())
@@ -232,6 +233,7 @@ pub fn serve_timed(stream: TimedStream) -> Response {
         .with_header("cache-control", b"no-store")
         .with_header("x-content-type-options", b"nosniff")
         .with_header("x-timbre-start-ms", start_ms.as_bytes())
+        .with_header("x-timbre-container", stream.container.as_bytes())
         .with_body(Body::Stream(stream.body))
 }
 

@@ -8,59 +8,8 @@ use timbre_kernel::entity::{
     ArtistCreditRef, Delivery, EntityKind, EntityRef, EntitySnapshot, MAX_INLINE_ARTISTS,
     ProviderId, SnapshotScope,
 };
-use timbre_kernel::providers::{ClientDrmTicket, LinkStart, ProviderItem};
+use timbre_kernel::providers::{LinkStart, ProviderItem};
 use timbre_kernel::{Fallible, Secret};
-
-/// Resolved remote audio stream location returned by the plugin `locate` RPC.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LocateOutcome {
-    /// Plugin-proxied random-access byte stream (`read` RPC).
-    Proxied(LocateProxied),
-    /// Plugin-proxied time-seekable stream (`timed` RPC).
-    Timed(LocateTimed),
-    /// Client-side DRM playback ticket (`409 stream.client_drm` on byte endpoints).
-    ClientDrm(ClientDrmTicket),
-}
-
-/// Metadata for a plugin-proxied random-access byte stream.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LocateProxied {
-    /// Exact byte size of the audio stream.
-    pub size: u64,
-    /// Format identifier pinned across refreshes.
-    pub format: String,
-    /// Wire MIME type (for example `"audio/ogg"`).
-    pub mime: String,
-    /// Canonical container identifier.
-    pub container: String,
-    /// Canonical codec identifier.
-    pub codec: String,
-    /// Bitrate in kbps when known.
-    pub bitrate_kbps: Option<u32>,
-    /// Sample rate in Hz when known.
-    pub sample_rate: Option<u32>,
-    /// Channel count when known.
-    pub channels: Option<u8>,
-    /// Bits per sample when meaningful.
-    pub bit_depth: Option<u8>,
-    /// Track duration in milliseconds when known.
-    pub duration_ms: Option<u64>,
-}
-
-/// Metadata for a plugin-proxied time-seekable stream.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LocateTimed {
-    /// Wire MIME type.
-    pub mime: String,
-    /// Canonical container identifier.
-    pub container: String,
-    /// Canonical codec identifier.
-    pub codec: String,
-    /// Optional total duration in milliseconds.
-    pub duration_ms: Option<u64>,
-    /// Whether seeking via `offset_ms` is supported.
-    pub seekable: bool,
-}
 
 /// Initial JSON header sent before `DATA` frames on a `timed` stream RPC.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -184,53 +133,6 @@ const fn default_delivery() -> WireDelivery {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct WireLocateResp {
-    #[serde(default)]
-    proxied: Option<WireLocateProxied>,
-    #[serde(default)]
-    timed: Option<WireLocateTimed>,
-    #[serde(default)]
-    client_drm: Option<WireClientDrm>,
-}
-
-#[derive(Deserialize)]
-struct WireLocateProxied {
-    size: u64,
-    format: String,
-    mime: String,
-    container: String,
-    codec: String,
-    #[serde(default)]
-    bitrate_kbps: Option<u32>,
-    #[serde(default)]
-    sample_rate: Option<u32>,
-    #[serde(default)]
-    channels: Option<u8>,
-    #[serde(default)]
-    bit_depth: Option<u8>,
-    #[serde(default)]
-    duration_ms: Option<u64>,
-}
-
-#[derive(Deserialize)]
-struct WireLocateTimed {
-    mime: String,
-    container: String,
-    codec: String,
-    #[serde(default)]
-    duration_ms: Option<u64>,
-    #[serde(default)]
-    seekable: bool,
-}
-
-#[derive(Deserialize)]
-struct WireClientDrm {
-    scheme: String,
-    storefront: String,
-    catalog_id: String,
-}
-
-#[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum WireLinkStart {
     OauthUrl {
@@ -320,36 +222,6 @@ pub(crate) fn parse_item(provider: &ProviderId, raw: WireItem) -> Fallible<Provi
         art_url: raw.art_url.filter(|u| !u.is_empty()).map(Secret::new),
         art_url_expires_at_ms: raw.art_url_expires_at_ms,
     })
-}
-
-pub(crate) fn parse_locate(raw: WireLocateResp) -> Fallible<LocateOutcome> {
-    match (raw.proxied, raw.timed, raw.client_drm) {
-        (Some(p), None, None) => Ok(LocateOutcome::Proxied(LocateProxied {
-            size: p.size,
-            format: p.format,
-            mime: p.mime,
-            container: p.container,
-            codec: p.codec,
-            bitrate_kbps: p.bitrate_kbps,
-            sample_rate: p.sample_rate,
-            channels: p.channels,
-            bit_depth: p.bit_depth,
-            duration_ms: p.duration_ms,
-        })),
-        (None, Some(t), None) => Ok(LocateOutcome::Timed(LocateTimed {
-            mime: t.mime,
-            container: t.container,
-            codec: t.codec,
-            duration_ms: t.duration_ms,
-            seekable: t.seekable,
-        })),
-        (None, None, Some(d)) => Ok(LocateOutcome::ClientDrm(ClientDrmTicket {
-            scheme: d.scheme,
-            storefront: d.storefront,
-            catalog_id: d.catalog_id,
-        })),
-        _ => Err(malformed()),
-    }
 }
 
 pub(crate) fn parse_link_start(raw: WireLinkStart) -> LinkStart {

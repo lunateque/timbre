@@ -12,7 +12,7 @@ description = "Child-process SDK for out-of-process timbre-provider-v1 music pro
 
 [[bin]]
 name = "provider-fixture"
-path = "src/bin/provider_fixture.rs"
+path = "src/bin/provider_fixture/main.rs"
 
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }

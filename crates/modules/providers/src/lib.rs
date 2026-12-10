@@ -21,8 +21,10 @@ mod vault;
 mod tests;
 #[cfg(test)]
 mod tests_art;
+#[cfg(test)]
+mod tests_locators;
 
-pub use config::ArtFetchPolicyOverride;
+pub use config::{ArtFetchPolicyOverride, StreamFetchPolicyOverride};
 
 use crate::config::Settings;
 use crate::failures::ProvidersFailure;

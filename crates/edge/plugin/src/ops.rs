@@ -3,10 +3,12 @@
 //! Keeps JSON wire encoding inside `timbre-edge-plugin` so std-only modules
 //! such as `timbre-providers` never depend on `serde_json`.
 
+use crate::failures::PluginFailure;
+use crate::ops_locate::{LocateOutcome, UnavailableReason, WireLocateResp, parse_locate};
 use crate::ops_parse::{
-    ArtUrlResolved, CompletedLink, LocateOutcome, TimedOpenHeader, WireArtUrl,
-    WireCollectionPageResp, WireCompleteLink, WireFetchResp, WireLinkStart, WireLocateResp,
-    WireSearchResp, malformed, parse_item, parse_link_start, parse_locate,
+    ArtUrlResolved, CompletedLink, TimedOpenHeader, WireArtUrl, WireCollectionPageResp,
+    WireCompleteLink, WireFetchResp, WireLinkStart, WireSearchResp, malformed, parse_item,
+    parse_link_start,
 };
 use crate::rpc::{DataStream, PluginAccount};
 use crate::supervisor::PluginClient;
@@ -183,6 +185,28 @@ impl PluginClient {
         accept: &[FormatPref],
         deadline: Duration,
     ) -> Fallible<LocateOutcome> {
+        self.locate_variant(account, track, accept, None, deadline)
+            .await
+    }
+
+    /// Execute a typed `locate` RPC with an optional opaque `variant` pin (used
+    /// when re-resolving an expired signed stream URL mid-playback).
+    ///
+    /// Closed `unavailable.*` plugin error codes map into
+    /// [`LocateOutcome::Unavailable`]; unrecognized plugin `ERR` codes on
+    /// `locate` are clamped to HTTP `502` so plugins cannot pick arbitrary
+    /// response statuses.
+    ///
+    /// # Errors
+    /// Returns `plugin.*` transport, RPC, timeout, or protocol errors.
+    pub async fn locate_variant(
+        &self,
+        account: Option<PluginAccount>,
+        track: &EntityRef,
+        accept: &[FormatPref],
+        variant: Option<&str>,
+        deadline: Duration,
+    ) -> Fallible<LocateOutcome> {
         let accept_wire: Vec<FormatPrefWire<'_>> = accept
             .iter()
             .map(|pref| FormatPrefWire {
@@ -191,14 +215,40 @@ impl PluginClient {
                 max_bitrate_kbps: pref.max_bitrate_kbps,
             })
             .collect();
-        let params = serde_json::json!({
+        let mut params = serde_json::json!({
             "id": track.encode_wire(),
             "native": track.native.as_str(),
             "accept": accept_wire,
         });
-        let value = self.call("locate", account, params, deadline).await?;
-        let wire: WireLocateResp = decode_value(value)?;
-        parse_locate(wire)
+        if let Some(pin) = variant
+            && let Some(map) = params.as_object_mut()
+        {
+            map.insert(
+                "variant".to_owned(),
+                serde_json::Value::String(pin.to_owned()),
+            );
+        }
+        match self
+            .call_classified("locate", account, params, deadline)
+            .await?
+        {
+            Ok(value) => {
+                let wire: WireLocateResp = decode_value(value)?;
+                parse_locate(wire)
+            }
+            Err(env) => {
+                if let Some(reason) = UnavailableReason::from_remote_code(&env.code) {
+                    return Ok(LocateOutcome::Unavailable(reason));
+                }
+                Err(PluginFailure::RpcError {
+                    remote_code: env.code,
+                    status: 502,
+                    message: env.message,
+                    retryable: env.retryable,
+                }
+                .boxed())
+            }
+        }
     }
 
     /// Open a streaming byte-range `read` RPC for `[offset, offset + len)`.

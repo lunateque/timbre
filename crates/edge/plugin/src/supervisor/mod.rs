@@ -233,6 +233,21 @@ impl PluginClient {
         transport.call(op, account, params, deadline).await
     }
 
+    /// Execute a unary JSON RPC returning structured plugin `ERR` envelopes
+    /// separately so callers (such as `locate`) can classify closed error codes.
+    pub(crate) async fn call_classified(
+        &self,
+        op: &str,
+        account: Option<PluginAccount>,
+        params: serde_json::Value,
+        deadline: Duration,
+    ) -> Fallible<Result<serde_json::Value, crate::rpc::ErrEnvelope>> {
+        let transport = self.state.active_transport()?;
+        transport
+            .call_classified(op, account, params, deadline)
+            .await
+    }
+
     /// Open a streaming `DATA` RPC (`read` / `timed`) returning optional `RESP`
     /// metadata (or `Value::Null` for pure `DATA`) plus a [`DataStream`].
     ///

@@ -6,10 +6,13 @@ use crate::log_events;
 use crate::service::ProvidersCore;
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
-use timbre_edge_plugin::{CredentialsUpdate, PluginClient, PluginConfig, PluginSupervisor};
+use timbre_edge_fetch::{host_allowed, is_valid_host_pattern};
+use timbre_edge_plugin::{
+    CredentialsUpdate, PluginClient, PluginConfig, PluginHello, PluginSupervisor,
+};
 use timbre_kernel::entity::ProviderId;
 use timbre_kernel::providers::{ProviderAuthKind, ProviderDescriptor, ProviderHealth};
-use timbre_kernel::{BoxFuture, Ctx, Fallible, log};
+use timbre_kernel::{BoxFuture, Ctx, Fallible, Secret, log};
 
 struct ProviderSlot {
     entry: PluginEntry,
@@ -44,18 +47,60 @@ impl ProviderSlot {
     }
 
     fn allowed_hosts(&self) -> Vec<String> {
-        let mut hosts = self.entry.allowed_hosts.clone();
-        if let Some(hello) = self.client.as_ref().and_then(PluginClient::hello) {
-            for h in hello.fetch_hosts {
-                if !hosts
-                    .iter()
-                    .any(|existing| existing.eq_ignore_ascii_case(&h))
-                {
-                    hosts.push(h);
-                }
+        // Admin-configured `allowed_hosts` is authoritative when non-empty (and
+        // mandatory whenever `proxy_url` is set); never union untrusted plugin
+        // `hello.fetch_hosts` on top of an explicit admin allowlist.
+        let mut hosts = if !self.entry.allowed_hosts.is_empty() || self.entry.proxy_url.is_some() {
+            self.entry.allowed_hosts.clone()
+        } else if let Some(hello) = self.client.as_ref().and_then(PluginClient::hello) {
+            hello
+                .fetch_hosts
+                .into_iter()
+                .filter(|h| is_valid_host_pattern(h))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for extra in &self.entry.extra_hosts {
+            if !hosts.iter().any(|e| e.eq_ignore_ascii_case(extra)) {
+                hosts.push(extra.clone());
             }
         }
         hosts
+    }
+}
+
+fn audit_hello_hosts(ctx: &Ctx, entry: &PluginEntry, hello: &PluginHello) {
+    let admin_override = !entry.allowed_hosts.is_empty();
+    for host in &hello.fetch_hosts {
+        if !is_valid_host_pattern(host) {
+            log!(
+                ctx,
+                warn,
+                log_events::HOST_OUTSIDE_ALLOWLIST,
+                provider = entry.id.as_str(),
+                host = host.as_str(),
+                reason = "invalid_or_broad_pattern"
+            );
+            continue;
+        }
+        if admin_override {
+            let probe = host
+                .strip_prefix("*.")
+                .map_or_else(|| host.clone(), |suffix| format!("sub.{suffix}"));
+            if !host_allowed(&probe, &entry.allowed_hosts)
+                && !host_allowed(&probe, &entry.extra_hosts)
+            {
+                log!(
+                    ctx,
+                    warn,
+                    log_events::HOST_OUTSIDE_ALLOWLIST,
+                    provider = entry.id.as_str(),
+                    host = host.as_str(),
+                    reason = "outside_admin_allowlist"
+                );
+            }
+        }
     }
 }
 
@@ -101,6 +146,15 @@ impl SupervisorPool {
             cfg.expected_provider_id = Some(entry.id.as_str().to_owned());
             cfg.args.clone_from(&entry.args);
             cfg.env.clone_from(&entry.env);
+            if let Some(proxy) = &entry.proxy_url
+                && !cfg
+                    .env
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case("TIMBRE_PROXY_URL"))
+            {
+                cfg.env
+                    .push(("TIMBRE_PROXY_URL".to_owned(), proxy.expose().clone()));
+            }
 
             let core_c = Arc::clone(core);
             let ctx_c = ctx.clone();
@@ -129,6 +183,9 @@ impl SupervisorPool {
 
             match PluginSupervisor::start(ctx.clone(), cfg).await {
                 Ok(client) => {
+                    if let Some(hello) = client.hello() {
+                        audit_hello_hosts(ctx, &entry, &hello);
+                    }
                     let mut guard = self.slots.write().unwrap_or_else(PoisonError::into_inner);
                     if let Some(slot) = guard.get_mut(&entry.id) {
                         slot.client = Some(client);
@@ -194,13 +251,22 @@ impl SupervisorPool {
             .map(|slot| slot.entry.requires_account)
     }
 
-    /// Return the combined configured + plugin-declared outbound host allowlist.
+    /// Return the effective outbound host allowlist for `provider`.
     pub(crate) fn allowed_hosts(&self, provider: &ProviderId) -> Vec<String> {
         self.slots
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .get(provider)
             .map_or_else(Vec::new, ProviderSlot::allowed_hosts)
+    }
+
+    /// Return the admin-configured outbound proxy URL for `provider`, if any.
+    pub(crate) fn proxy_url(&self, provider: &ProviderId) -> Option<Secret<String>> {
+        self.slots
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(provider)
+            .and_then(|slot| slot.entry.proxy_url.clone())
     }
 
     /// Return synchronous status summaries for all configured providers.

@@ -29,3 +29,7 @@ pub const ART_CACHED: LogEvent = LogEvent::new("providers.art_cached");
 pub const ART_EVICTED: LogEvent = LogEvent::new("providers.art_evicted");
 /// User credentials and in-memory caches purged on `UserRemoved`.
 pub const USER_PURGED: LogEvent = LogEvent::new("providers.user_purged");
+/// Plugin declared a `fetch_hosts` entry rejected or outside the admin allowlist.
+pub const HOST_OUTSIDE_ALLOWLIST: LogEvent = LogEvent::new("providers.host_outside_allowlist");
+/// Cached remote stream locator was re-resolved after an upstream expiry status.
+pub const LOCATOR_REFRESHED: LogEvent = LogEvent::new("providers.locator_refreshed");

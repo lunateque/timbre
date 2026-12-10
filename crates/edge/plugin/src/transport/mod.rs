@@ -7,13 +7,13 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-pub use state::DisconnectReason;
-pub(crate) use state::{PendingCall, TransportState};
+pub use state::{DisconnectReason, HandshakeParams};
+pub(crate) use state::{PendingCall, TransportState, UnaryOutcome};
 
 use crate::failures::PluginFailure;
 use crate::frame::Frame;
 use crate::protocol::PluginHello;
-use crate::rpc::{CredentialsCallback, DataStream, PluginAccount, ReqEnvelope, StreamBuffer};
+use crate::rpc::{DataStream, ErrEnvelope, PluginAccount, ReqEnvelope, StreamBuffer};
 use crate::stderr::drain_stderr;
 use state::{CancelOnDrop, perform_handshake};
 use std::sync::atomic::Ordering;
@@ -23,20 +23,6 @@ use timbre_kernel::{Ctx, Fallible};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
-
-/// Configuration parameters for attaching a [`PluginTransport`].
-pub struct HandshakeParams {
-    /// Label used for `stderr` logs before `HELLO` reveals `provider_id`.
-    pub provider_label: String,
-    /// Deadline for completing the `HELLO` exchange.
-    pub handshake_timeout: Duration,
-    /// Optional expected `provider_id` verified against `PluginHello`.
-    pub expected_provider_id: Option<String>,
-    /// Optional host callback for plugin-initiated `CREDENTIALS_UPDATED` frames.
-    pub credentials_hook: Option<CredentialsCallback>,
-    /// Post-`CANCEL` grace duration for dropping late `DATA` frames.
-    pub cancel_grace: Duration,
-}
 
 /// Active multiplexed connection to one plugin process.
 pub struct PluginTransport {
@@ -147,6 +133,21 @@ impl PluginTransport {
         params: serde_json::Value,
         deadline: Duration,
     ) -> Fallible<serde_json::Value> {
+        match self.call_classified(op, account, params, deadline).await? {
+            Ok(val) => Ok(val),
+            Err(env) => Err(env.into_failure().boxed()),
+        }
+    }
+
+    /// Execute one unary JSON RPC returning structured plugin `ERR` envelopes
+    /// separately from transport/timeout failures.
+    pub(crate) async fn call_classified(
+        &self,
+        op: &str,
+        account: Option<PluginAccount>,
+        params: serde_json::Value,
+        deadline: Duration,
+    ) -> Fallible<Result<serde_json::Value, ErrEnvelope>> {
         let stream_id = self.state.allocate_stream_id()?;
         let deadline_ms = u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX);
         let payload = ReqEnvelope {
@@ -157,14 +158,11 @@ impl PluginTransport {
         }
         .encode()?;
         let (tx, rx) = oneshot::channel();
-        {
-            let mut pending = self
-                .state
-                .pending_calls
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            pending.insert(stream_id, PendingCall::Unary(tx));
-        }
+        self.state
+            .pending_calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(stream_id, PendingCall::Unary(tx));
         let mut guard = CancelOnDrop::new(Arc::clone(&self.state), stream_id);
         if !self.state.send_control(Frame::req(stream_id, payload)) {
             guard.disarm();
@@ -174,11 +172,14 @@ impl PluginTransport {
             }
             .boxed());
         }
-
         match tokio::time::timeout(deadline, rx).await {
-            Ok(Ok(result)) => {
+            Ok(Ok(outcome)) => {
                 guard.disarm();
-                result
+                match outcome {
+                    UnaryOutcome::Ok(val) => Ok(Ok(val)),
+                    UnaryOutcome::RpcErr(env) => Ok(Err(env)),
+                    UnaryOutcome::Err(err) => Err(err),
+                }
             }
             Ok(Err(_)) => {
                 guard.disarm();

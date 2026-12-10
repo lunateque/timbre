@@ -5,7 +5,7 @@ use crate::credit::CreditTracker;
 use crate::failures::{PluginFailure, ProtocolViolation};
 use crate::frame::{Frame, FrameType, read_frame, write_frame};
 use crate::protocol::{HostHello, PluginHello};
-use crate::rpc::{CredentialsCallback, StreamBuffer};
+use crate::rpc::{CredentialsCallback, ErrEnvelope, StreamBuffer};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -16,6 +16,20 @@ use tokio::sync::{Semaphore, mpsc, oneshot};
 
 /// Maximum concurrent `CREDENTIALS_UPDATED` callback invocations per plugin.
 const MAX_CONCURRENT_CREDENTIAL_UPDATES: usize = 16;
+
+/// Configuration parameters for attaching a [`PluginTransport`](super::PluginTransport).
+pub struct HandshakeParams {
+    /// Label used for `stderr` logs before `HELLO` reveals `provider_id`.
+    pub provider_label: String,
+    /// Deadline for completing the `HELLO` exchange.
+    pub handshake_timeout: Duration,
+    /// Optional expected `provider_id` verified against `PluginHello`.
+    pub expected_provider_id: Option<String>,
+    /// Optional host callback for plugin-initiated `CREDENTIALS_UPDATED` frames.
+    pub credentials_hook: Option<CredentialsCallback>,
+    /// Post-`CANCEL` grace duration for dropping late `DATA` frames.
+    pub cancel_grace: Duration,
+}
 
 /// Why a plugin transport disconnected.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,8 +46,14 @@ pub enum DisconnectReason {
     HostShutdown,
 }
 
+pub(crate) enum UnaryOutcome {
+    Ok(serde_json::Value),
+    RpcErr(ErrEnvelope),
+    Err(Box<dyn Failure>),
+}
+
 pub(crate) enum PendingCall {
-    Unary(oneshot::Sender<Fallible<serde_json::Value>>),
+    Unary(oneshot::Sender<UnaryOutcome>),
     Stream {
         meta_tx: Option<oneshot::Sender<Fallible<serde_json::Value>>>,
         buffer: Arc<StreamBuffer>,
@@ -160,7 +180,7 @@ impl TransportState {
         for call in calls {
             match call {
                 PendingCall::Unary(tx) => {
-                    let _ = tx.send(Err(disconnect_failure(reason)));
+                    let _ = tx.send(UnaryOutcome::Err(disconnect_failure(reason)));
                 }
                 PendingCall::Stream { meta_tx, buffer } => {
                     if let Some(tx) = meta_tx {

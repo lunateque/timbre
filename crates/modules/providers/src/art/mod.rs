@@ -293,6 +293,7 @@ fn build_fetch_policy(core: &ProvidersCore, ctx: &Ctx, provider: &ProviderId) ->
     FetchPolicy {
         allow_http: false,
         fetch_hosts: core.supervisor.allowed_hosts(provider),
+        proxy_url: core.supervisor.proxy_url(provider),
         max_redirects: 5,
         max_bytes: MAX_DOWNLOAD_BYTES,
         timeout: ART_FETCH_TIMEOUT,

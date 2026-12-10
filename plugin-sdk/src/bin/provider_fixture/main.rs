@@ -1,11 +1,18 @@
 //! Deterministic `timbre-provider-v1` fixture plugin used for E2E tests.
 //!
 //! Exercises `sdk::init()` stdout redirection, unary JSON operations, streaming
-//! byte/timed delivery with flow-control credits, credential rotation notices,
-//! and fault-injection hooks (`slow`, `stall`, `crash`, `crash_mid`).
+//! byte/timed delivery with flow-control credits, direct HTTP/HLS locators,
+//! credential rotation notices, and fault-injection hooks (`slow`, `stall`,
+//! `crash`, `crash_mid`).
 
 #![forbid(unsafe_code)]
 
+mod catalog;
+
+use catalog::{
+    DEFAULT_CRASH_OFFSET, DEFAULT_TIMED_BYTES, FIXTURE_TRACK_SIZE, catalog_items, locate_track,
+    lookup_item, param_str, param_u64, strip_prefix,
+};
 use serde_json::{Value, json};
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -15,10 +22,6 @@ use timbre_provider_sdk::{
     AuthKind, Capability, DataWriter, Delivery, MAX_DATA_FRAME, PROTOCOL_VERSION, PluginError,
     PluginHello, ProviderHandler, Request, RequestCtx, ResponseOutcome,
 };
-
-const FIXTURE_TRACK_SIZE: u64 = 655_360;
-const DEFAULT_TIMED_BYTES: u64 = 65_536;
-const DEFAULT_CRASH_OFFSET: u64 = 32_768;
 
 fn pattern_byte(pos: u64) -> u8 {
     let mixed = (pos ^ (pos >> 8) ^ (pos >> 16))
@@ -33,64 +36,6 @@ fn fill_pattern(buf: &mut [u8], start_offset: u64) {
         let delta = u64::try_from(idx).unwrap_or(0);
         *slot = pattern_byte(start_offset.wrapping_add(delta));
     }
-}
-
-fn strip_prefix(raw: &str) -> &str {
-    raw.strip_prefix("fixture~").unwrap_or(raw)
-}
-
-fn param_str<'a>(params: &'a Value, keys: &[&str]) -> Option<&'a str> {
-    keys.iter()
-        .find_map(|k| params.get(*k).and_then(Value::as_str))
-}
-
-fn param_u64(params: &Value, key: &str) -> Option<u64> {
-    params.get(key).and_then(Value::as_u64)
-}
-
-fn track_item(native: &str, title: &str, dur_ms: u64, num: u32, delivery: &str) -> Value {
-    let (art_key, fmt) = match delivery {
-        "timed" => ("cover_al1", "mp3_128"),
-        "client_drm" => ("cover_drm1", "fixture_cdm"),
-        _ => ("cover_al1", "ogg_vorbis_320"),
-    };
-    json!({
-        "id": format!("fixture~{native}"), "native": native, "kind": "track",
-        "title": title, "artists": [{"id": "fixture~ar1", "name": "Fixture Artist"}],
-        "album_ref": "fixture~al1", "album_name": "Fixture Album",
-        "duration_ms": dur_ms, "isrc": format!("USFXT260000{num}"),
-        "art_key": art_key, "delivery": delivery, "scope": "public",
-        "track_number": num, "disc_number": 1, "year": 2026,
-        "playable_formats": [fmt]
-    })
-}
-
-fn lookup_item(raw: &str) -> Option<Value> {
-    match strip_prefix(raw) {
-        "t1" => Some(track_item("t1", "Fixture Track One", 180_000, 1, "bytes")),
-        "t2" => Some(track_item("t2", "Fixture Timed Track", 210_000, 2, "timed")),
-        "drm1" => Some(track_item(
-            "drm1",
-            "Fixture DRM Track",
-            240_000,
-            3,
-            "client_drm",
-        )),
-        "al1" => Some(json!({
-            "id": "fixture~al1", "native": "al1", "kind": "album", "title": "Fixture Album",
-            "artists": [{"id": "fixture~ar1", "name": "Fixture Artist"}], "duration_ms": 630_000,
-            "isrc": Value::Null, "art_key": "cover_al1", "delivery": "bytes", "scope": "public", "year": 2026
-        })),
-        "pl1" => Some(json!({
-            "id": "fixture~pl1", "native": "pl1", "kind": "playlist", "title": "Fixture Playlist",
-            "artists": [], "art_key": "cover_pl1", "delivery": "bytes", "scope": "account"
-        })),
-        _ => None,
-    }
-}
-
-fn catalog_items(keys: &[&str]) -> Vec<Value> {
-    keys.iter().filter_map(|k| lookup_item(k)).collect()
 }
 
 fn stream_pattern(
@@ -157,15 +102,15 @@ impl FixtureProvider {
             "empty" => return Ok(ResponseOutcome::json(empty())),
             _ => {}
         }
-        let catalog = catalog_items(&["t1", "t2", "drm1", "al1"]);
-        let total = catalog.len();
+        let items_all = catalog_items(&["t1", "t2", "drm1", "al1"]);
+        let total = items_all.len();
         let offset = param_u64(params, "offset")
             .and_then(|v| usize::try_from(v).ok())
             .unwrap_or(0);
         let limit = param_u64(params, "limit")
             .and_then(|v| usize::try_from(v).ok())
             .unwrap_or(total);
-        let items: Vec<Value> = catalog.into_iter().skip(offset).take(limit).collect();
+        let items: Vec<Value> = items_all.into_iter().skip(offset).take(limit).collect();
         let has_more = offset.saturating_add(items.len()) < total;
         Ok(ResponseOutcome::json(json!({
             "items": items, "total": total, "has_more": has_more, "degraded": null
@@ -196,23 +141,6 @@ impl FixtureProvider {
         Ok(ResponseOutcome::json(json!({
             "items": catalog_items(&["t1", "t2", "drm1"]), "total": 3, "has_more": false
         })))
-    }
-
-    fn handle_locate(params: &Value) -> Result<ResponseOutcome, PluginError> {
-        let raw = param_str(params, &["native", "id"])
-            .ok_or_else(|| PluginError::invalid_request("missing track native id"))?;
-        match strip_prefix(raw) {
-            "t1" | "crash_mid" => Ok(ResponseOutcome::json(json!({
-                "proxied": {"size": FIXTURE_TRACK_SIZE, "format": "ogg_vorbis_320", "mime": "audio/ogg", "container": "ogg", "codec": "vorbis"}
-            }))),
-            "drm1" => Ok(ResponseOutcome::json(json!({
-                "client_drm": {"scheme": "fixture_cdm", "storefront": "us", "catalog_id": "fixture-drm-1"}
-            }))),
-            "t2" => Ok(ResponseOutcome::json(json!({
-                "timed": {"mime": "audio/mpeg", "container": "mp3", "codec": "mp3", "duration_ms": 210_000, "seekable": true}
-            }))),
-            other => Err(PluginError::not_found(format!("unknown track {other}"))),
-        }
     }
 
     fn handle_read(params: &Value) -> Result<ResponseOutcome, PluginError> {
@@ -304,6 +232,7 @@ impl FixtureProvider {
             "account": account, "generation": next_gen, "refreshed": true, "accepted": accepted
         })))
     }
+
     fn handle_env_has(params: &Value) -> Result<ResponseOutcome, PluginError> {
         let name = param_str(params, &["name"])
             .filter(|k| !k.is_empty())
@@ -312,6 +241,7 @@ impl FixtureProvider {
             json!({ "present": std::env::var_os(name).is_some() }),
         ))
     }
+
     fn handle_art_url(params: &Value) -> Result<ResponseOutcome, PluginError> {
         let art_key = param_str(params, &["art_key"])
             .filter(|k| !k.is_empty())
@@ -359,7 +289,7 @@ impl ProviderHandler for FixtureProvider {
                 "items": catalog_items(&["pl1"]), "total": 1, "has_more": false
             }))),
             "collection_items" => Self::handle_collection_items(&req.params),
-            "locate" => Self::handle_locate(&req.params),
+            "locate" => locate_track(&req.params).map(ResponseOutcome::json),
             "read" => Self::handle_read(&req.params),
             "timed" => Self::handle_timed(&req.params),
             "account.begin_link" => Ok(Self::handle_begin_link(&req.params)),

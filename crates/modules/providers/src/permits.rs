@@ -95,3 +95,27 @@ impl<C: Chunks + Unpin> Chunks for PermitChunks<C> {
         Pin::new(&mut self.inner).poll_chunk(cx)
     }
 }
+
+/// Wraps a pinned boxed [`Chunks`] trait object together with its [`StreamPermit`].
+pub(crate) struct PermitBoxChunks {
+    inner: Pin<Box<dyn Chunks + Send + Sync>>,
+    _permit: StreamPermit,
+}
+
+impl PermitBoxChunks {
+    pub(crate) fn new(inner: Pin<Box<dyn Chunks + Send + Sync>>, permit: StreamPermit) -> Self {
+        Self {
+            inner,
+            _permit: permit,
+        }
+    }
+}
+
+impl Chunks for PermitBoxChunks {
+    fn poll_chunk(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Fallible<Vec<u8>>>> {
+        self.inner.as_mut().poll_chunk(cx)
+    }
+}

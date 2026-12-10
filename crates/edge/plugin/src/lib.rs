@@ -12,6 +12,7 @@ pub mod frame;
 pub mod fuzzing;
 pub mod log_events;
 pub mod ops;
+mod ops_locate;
 mod ops_parse;
 pub mod protocol;
 pub mod rpc;
@@ -31,9 +32,10 @@ pub use frame::{
     write_frame,
 };
 pub use ops::{PluginCollectionPage, PluginSearchOutcome};
-pub use ops_parse::{
-    ArtUrlResolved, CompletedLink, LocateOutcome, LocateProxied, LocateTimed, TimedOpenHeader,
+pub use ops_locate::{
+    LocateHls, LocateHttp, LocateOutcome, LocateProxied, LocateTimed, UnavailableReason,
 };
+pub use ops_parse::{ArtUrlResolved, CompletedLink, TimedOpenHeader};
 pub use protocol::{
     CredentialsUpdate, GoAwayPayload, HostHello, PluginCapability, PluginHello, WireAuthKind,
     WireDelivery,

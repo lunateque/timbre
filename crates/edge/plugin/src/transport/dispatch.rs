@@ -1,7 +1,7 @@
 //! Background writer and non-blocking `stdout` reader loops for
 //! [`PluginTransport`](super::PluginTransport).
 
-use super::{DisconnectReason, PendingCall, TransportState};
+use super::{DisconnectReason, PendingCall, TransportState, UnaryOutcome};
 use crate::credit::DataAction;
 use crate::failures::ProtocolViolation;
 use crate::frame::{Frame, FrameReadError, FrameType, read_frame_typed, write_frame};
@@ -181,7 +181,7 @@ fn dispatch_resp(state: &TransportState, frame: &Frame) -> Option<DisconnectReas
     match entry {
         PendingCall::Unary(_) => {
             if let Some(PendingCall::Unary(tx)) = pending.remove(&frame.stream_id) {
-                let _ = tx.send(Ok(value));
+                let _ = tx.send(UnaryOutcome::Ok(value));
             }
             None
         }
@@ -233,12 +233,12 @@ fn dispatch_err(state: &TransportState, frame: &Frame) -> Option<DisconnectReaso
             },
         ));
     };
-    let failure = envelope.into_failure().boxed();
     match entry {
         PendingCall::Unary(tx) => {
-            let _ = tx.send(Err(failure));
+            let _ = tx.send(UnaryOutcome::RpcErr(envelope));
         }
         PendingCall::Stream { meta_tx, buffer } => {
+            let failure = envelope.into_failure().boxed();
             if let Some(tx) = meta_tx {
                 let _ = tx.send(Err(failure));
             } else {
