@@ -35,6 +35,28 @@ impl std::fmt::Display for RequestId {
     }
 }
 
+/// Visibility scope for entity identifiers on a request context.
+///
+/// Defaults to [`IdScope::LocalOnly`] so legacy API clients and OpenSubsonic
+/// `/rest` endpoints remain byte-for-byte compatible. Protocol edges opt into
+/// [`IdScope::Federated`] when a client advertises `X-Timbre-Capabilities: entities=1`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum IdScope {
+    /// Only local `Catalog` identifiers are visible and accepted.
+    #[default]
+    LocalOnly,
+    /// Both local `Catalog` and remote `<provider>~<native>` entities are visible.
+    Federated,
+}
+
+impl IdScope {
+    /// Whether remote `<provider>~<native>` entities are visible in this scope.
+    #[must_use]
+    pub const fn allows_remote(self) -> bool {
+        matches!(self, Self::Federated)
+    }
+}
+
 /// What every handler and port call receives: access to the kernel's services
 /// and the request that caused the work, when there was one.
 #[derive(Clone)]
@@ -43,6 +65,7 @@ pub struct Ctx {
     request: Option<RequestId>,
     principal: Option<Arc<Principal>>,
     client: Option<IpAddr>,
+    id_scope: IdScope,
     cli: bool,
 }
 
@@ -54,8 +77,24 @@ impl Ctx {
             request: None,
             principal: None,
             client: None,
+            id_scope: IdScope::LocalOnly,
             cli: false,
         }
+    }
+
+    /// A copy of this context carrying `id_scope`.
+    #[must_use]
+    pub fn with_id_scope(&self, id_scope: IdScope) -> Ctx {
+        Ctx {
+            id_scope,
+            ..self.clone()
+        }
+    }
+
+    /// The entity visibility scope attached to this context.
+    #[must_use]
+    pub const fn id_scope(&self) -> IdScope {
+        self.id_scope
     }
 
     /// A copy of this context carrying `request`.

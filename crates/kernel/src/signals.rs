@@ -2,6 +2,7 @@
 
 use crate::bus::Signal;
 use crate::credential::{RejectDetail, RejectReason};
+use crate::entity::ProviderId;
 use crate::identity::{Permission, UserName};
 use crate::secret::Secret;
 use std::net::IpAddr;
@@ -135,3 +136,18 @@ pub struct Played {
 }
 
 impl Signal for Played {}
+
+/// A user unlinked an external music provider account.
+///
+/// Publishers must emit this signal strictly after committing the vault
+/// transaction so subscribers (such as `entities`) can purge per-user provider
+/// snapshots in their own SQLite transaction without deadlocking.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderUnlinked {
+    /// The canonical user whose provider account was unlinked.
+    pub user: UserName,
+    /// The provider identifier that was unlinked.
+    pub provider: ProviderId,
+}
+
+impl Signal for ProviderUnlinked {}

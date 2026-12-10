@@ -31,12 +31,13 @@ pub struct SourceLinkUpsert<'a> {
     pub quality_hint: Option<&'a str>,
 }
 
-/// Canonical entity storage, materialization, source linking, and per-user
-/// delta sync.
+/// Canonical remote entity storage, materialization, source linking, and
+/// per-user delta sync.
 pub trait Entities: Port {
-    /// Synchronously resolve stored entities for `user` from local SQLite only
-    /// (combining `Catalog` for local refs with `entity`/`entity_snapshot` for
-    /// remote refs). Never performs network I/O.
+    /// Synchronously resolve stored remote entities for `user` from local
+    /// SQLite only. Never performs network I/O and never calls `Catalog`
+    /// (callers split local vs remote ids by [`EntityRef`] to avoid nested
+    /// SQLite reader leases).
     ///
     /// Returns one [`Resolved`] entry per input id in input order.
     ///
@@ -52,8 +53,8 @@ pub trait Entities: Port {
     ) -> Fallible<Vec<Resolved>>;
 
     /// Keyset-paginated bootstrap or delta sync of `user`'s materialized remote
-    /// entities, tombstones, and alias redirects using one global monotonic
-    /// counter shared by `user_entity.seq` and `entity_snapshot.rev`.
+    /// entities, tombstones, and alias redirects using a single per-user
+    /// indexed `(user, seq, canonical_id)` cursor.
     ///
     /// # Errors
     /// Returns `400` on invalid cursor or `limit == 0`, `kernel.page_too_large`
@@ -79,25 +80,6 @@ pub trait Entities: Port {
         refs: Vec<EntityRef>,
         retention: Retention,
     ) -> BoxFuture<Fallible<Vec<String>>>;
-
-    /// Synchronous fast path for hot writes such as `PUT /api/v1/play-queue`:
-    /// materializes references present in SQLite or the in-memory snapshot
-    /// cache and records any unseen ids as [`Retention::Pending`] memberships
-    /// so a background worker fetches metadata asynchronously without blocking
-    /// the write or trusting client-supplied metadata.
-    ///
-    /// Returns canonical wire ids in input order.
-    ///
-    /// # Errors
-    /// Returns `kernel.page_too_large` when `refs.len() > MAX_PAGE_LIMIT`, or a
-    /// storage failure.
-    fn enqueue_pending(
-        &self,
-        ctx: &Ctx,
-        user: &UserName,
-        refs: &[EntityRef],
-        retention: Retention,
-    ) -> Fallible<Vec<String>>;
 
     /// Attach or update a linked source on an existing canonical entity (for
     /// example linking a newly downloaded local FLAC onto an existing `ytm~...`

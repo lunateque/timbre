@@ -13,6 +13,7 @@ use image::{
     ColorType, DynamicImage, ExtendedColorType, ImageDecoder, ImageError, ImageFormat, ImageReader,
     RgbImage,
 };
+use timbre_kernel::entity::{ArtHash, ProviderId};
 use timbre_kernel::{Failure, Fallible};
 
 use failures::ImageFailure;
@@ -204,6 +205,26 @@ pub fn content_hash(bytes: &[u8]) -> u128 {
     xxhash_rust::xxh3::xxh3_128(bytes)
 }
 
+/// Derive the canonical 32-hex [`ArtHash`] (`pa~<hash>`) for a remote provider
+/// artwork key using domain-separated, length-prefixed `XXH3-128`.
+///
+/// The upstream signed URL is never part of the hash so CDN URL rotation never
+/// invalidates client or disk artwork caches.
+#[must_use]
+pub fn remote_art_hash(provider: &ProviderId, art_key: &str) -> ArtHash {
+    let prov = provider.as_str().as_bytes();
+    let key = art_key.as_bytes();
+    let mut input = Vec::with_capacity(24 + prov.len() + key.len());
+    input.extend_from_slice(b"timbre.art.v1\0");
+    let prov_len = u32::try_from(prov.len()).unwrap_or(u32::MAX);
+    input.extend_from_slice(&prov_len.to_be_bytes());
+    input.extend_from_slice(prov);
+    let key_len = u32::try_from(key.len()).unwrap_or(u32::MAX);
+    input.extend_from_slice(&key_len.to_be_bytes());
+    input.extend_from_slice(key);
+    ArtHash::from_u128(xxhash_rust::xxh3::xxh3_128(&input))
+}
+
 /// Determine the media type from the encoded bytes, without allocating pixels.
 pub fn mime(bytes: &[u8]) -> Option<&'static str> {
     match image::guess_format(bytes).ok()? {
@@ -218,4 +239,24 @@ pub fn mime(bytes: &[u8]) -> Option<&'static str> {
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing {
     pub use crate::{decode, thumbnail};
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_art_hash_is_deterministic_and_length_prefixed() {
+        let a = ProviderId::parse("a").unwrap();
+        let ab = ProviderId::parse("ab").unwrap();
+        let h1 = remote_art_hash(&a, "bc");
+        let h2 = remote_art_hash(&a, "bc");
+        let h3 = remote_art_hash(&ab, "c");
+        assert_eq!(h1, h2);
+        assert_ne!(
+            h1, h3,
+            "length prefixes must prevent provider/key collision"
+        );
+        assert_eq!(h1.as_str().len(), 32);
+    }
 }

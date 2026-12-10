@@ -1,5 +1,6 @@
 //! RFC 9110 Range, conditional, HTTP-date, Content-Disposition and serving tests.
 
+use std::borrow::Cow;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -40,9 +41,9 @@ impl StubAsset {
         let size = u64::try_from(data.len()).unwrap_or(0);
         let meta = AssetMeta {
             size,
-            modified: UNIX_EPOCH + Duration::from_secs(secs),
+            modified: Some(UNIX_EPOCH + Duration::from_secs(secs)),
             validator: AssetValidator::from_bytes(token),
-            mime: "audio/flac",
+            mime: Cow::Borrowed("audio/flac"),
             container: "flac".to_owned(),
             codec: "flac".to_owned(),
         };

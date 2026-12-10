@@ -6,6 +6,7 @@
 )]
 
 use super::catalog::{ART_HASH_ID, StubFailure};
+use std::borrow::Cow;
 use std::pin::Pin;
 use std::sync::Mutex;
 use std::task::{Context, Poll};
@@ -84,9 +85,9 @@ impl Media for MockMedia {
             let bytes = b"0123456789abcdef".to_vec();
             let meta = AssetMeta {
                 size: u64::try_from(bytes.len()).unwrap(),
-                modified: UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+                modified: Some(UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
                 validator: AssetValidator::from_bytes(b"v1"),
-                mime: "audio/flac",
+                mime: Cow::Borrowed("audio/flac"),
                 container: "flac".to_owned(),
                 codec: "flac".to_owned(),
             };

@@ -79,7 +79,7 @@ pub use credential::{
     AuthOutcome, Credential, CredentialKind, CredentialProvider, RejectDetail, RejectReason,
     SchemeName, Throttle, Verdict,
 };
-pub use ctx::{Ctx, RequestId};
+pub use ctx::{Ctx, IdScope, RequestId};
 pub use failure::{Failure, FailureCode, Fallible};
 pub use future::{BoxFuture, block_on};
 pub use guard::{Authorized, Denial, Extraction, Guard};

@@ -1,5 +1,6 @@
 //! Direct file asset opening, strong validator generation, and range-bounded reads.
 
+use std::borrow::Cow;
 use std::fs::{File, Metadata};
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::pin::Pin;
@@ -45,9 +46,9 @@ impl DirectAsset {
         let codec = opened.source.codec.clone();
         let meta = AssetMeta {
             size,
-            modified,
+            modified: Some(modified),
             validator,
-            mime,
+            mime: Cow::Borrowed(mime),
             container: opened.source.container,
             codec: opened.source.codec,
         };

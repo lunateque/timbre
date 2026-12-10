@@ -182,14 +182,11 @@ impl Unavailability {
     }
 }
 
-/// Retention class for a user's membership in `user_entity`.
+/// Retention class for a user's membership in `entities_user`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Retention {
     /// Kept until no star, rating, or playlist references it.
     Durable,
-    /// Accepted without a snapshot (for example after server restart); a
-    /// background worker materializes metadata asynchronously.
-    Pending,
     /// Kept in the user's sync set until `retain_until_ms` (Unix ms) unless
     /// promoted to [`Retention::Durable`] or evicted by the 10k transient cap.
     Transient {
@@ -259,22 +256,22 @@ pub struct SourceLinkInfo {
     pub quality_hint: Option<String>,
 }
 
-/// Canonical entity hydrated with its merged snapshot, linked sources, and
-/// effective per-user delivery.
+/// Canonical entity hydrated with its per-user snapshot and linked sources.
+///
+/// Effective playback delivery is derived per request via
+/// [`effective_delivery`](super::effective_delivery) rather than stored here so
+/// linking accounts or supervisor health changes never leave stale sync state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entity {
     /// Permanent canonical wire id (first-seen ref; never rewritten).
     pub canonical_id: String,
     /// Entity kind.
     pub kind: EntityKind,
-    /// Merged public and caller-account snapshot.
+    /// Per-user snapshot of this entity.
     pub snapshot: EntitySnapshot,
     /// All known linked sources for this entity.
     pub sources: Vec<SourceLinkInfo>,
-    /// Best playable delivery class for the requesting user, or `None` when
-    /// no source is currently playable.
-    pub effective_delivery: Option<Delivery>,
-    /// Monotonic membership/snapshot sequence number for delta sync.
+    /// Monotonic per-user sequence number for delta sync.
     pub seq: u64,
 }
 
@@ -290,11 +287,8 @@ pub enum Resolved {
         /// Structured reason the entity cannot currently be played.
         reason: Unavailability,
     },
-    /// Entity id is unknown or still pending initial materialization.
-    Unknown {
-        /// Optional placeholder entity when accepted as [`Retention::Pending`].
-        entity: Option<Entity>,
-    },
+    /// Entity id is unknown for this user.
+    Unknown,
 }
 
 impl Resolved {
@@ -302,7 +296,7 @@ impl Resolved {
     pub fn entity(&self) -> Option<&Entity> {
         match self {
             Self::Present(e) | Self::Unavailable { entity: e, .. } => Some(e),
-            Self::Unknown { entity } => entity.as_ref(),
+            Self::Unknown => None,
         }
     }
 

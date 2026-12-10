@@ -2,6 +2,7 @@
 
 use crate::http::Chunks;
 use crate::{BoxFuture, Ctx, Fallible, Port};
+use std::borrow::Cow;
 use std::pin::Pin;
 use std::time::{Duration, SystemTime};
 
@@ -80,17 +81,18 @@ impl AssetValidator {
     }
 }
 
-/// Metadata read from an opened direct-delivery audio file.
+/// Metadata read from an opened direct-delivery audio source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssetMeta {
-    /// Live byte size read from the open file descriptor.
+    /// Live byte size read from the open file descriptor or remote locator.
     pub size: u64,
-    /// Last modification timestamp from the open file descriptor.
-    pub modified: SystemTime,
+    /// Last modification timestamp when known (`None` for remote sources,
+    /// omitting `Last-Modified` and skipping `If-Modified-Since` evaluation).
+    pub modified: Option<SystemTime>,
     /// Strong file-version validator for conditional requests and `If-Range`.
     pub validator: AssetValidator,
     /// Media MIME type.
-    pub mime: &'static str,
+    pub mime: Cow<'static, str>,
     /// Canonical container identifier.
     pub container: String,
     /// Canonical audio codec identifier.

@@ -3,7 +3,9 @@
 //! [`ClientDrmTicket`], [`Opened`]).
 
 use crate::artwork::Image;
-use crate::entity::{ArtHash, Delivery, EntityRef, EntitySnapshot, ProviderId, SnapshotScope};
+use crate::entity::{
+    AccountView, ArtHash, Delivery, EntityRef, EntitySnapshot, ProviderId, SnapshotScope,
+};
 use crate::http::Chunks;
 use crate::identity::UserName;
 use crate::media::{AssetValidator, ByteSpan};
@@ -41,6 +43,9 @@ pub struct SourceMeta {
 
 /// Random-access byte source backing both local files and remote `Bytes`
 /// streams (progressive HTTP locators, `librespot` decrypted Vorbis).
+///
+/// Because [`ByteSource::read`] returns a `'static` [`BoxFuture`],
+/// implementations must keep shared state behind `Arc` internally.
 pub trait ByteSource: Send + Sync {
     /// Immutable metadata inspected when opening the source.
     fn meta(&self) -> &SourceMeta;
@@ -89,6 +94,30 @@ pub enum Opened {
     /// Time-seekable encoded stream served with `X-Timbre-Start-Ms`.
     Timed(TimedStream),
     /// Client-side DRM ticket (`409 stream.client_drm` on server byte endpoints).
+    ClientDrm(ClientDrmTicket),
+}
+
+/// Lightweight metadata response returned by [`Providers::probe_head`] for
+/// `HEAD` requests without starting an upstream audio transfer or taking a
+/// stream read permit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StreamHead {
+    /// Random-access byte source metadata (including cached `size` for `Content-Length`).
+    Bytes(SourceMeta),
+    /// Time-seekable encoded stream headers (no `Content-Length`, no `X-Timbre-Start-Ms`).
+    Timed {
+        /// Wire MIME type.
+        mime: String,
+        /// Canonical container identifier.
+        container: String,
+        /// Canonical codec identifier.
+        codec: String,
+        /// Optional total duration.
+        duration: Option<Duration>,
+        /// Whether seeking via `offset_ms` is supported.
+        seekable: bool,
+    },
+    /// Client-side DRM ticket (`409 stream.client_drm`).
     ClientDrm(ClientDrmTicket),
 }
 
@@ -324,6 +353,16 @@ pub trait Providers: Port {
         page: PageRequest<'_>,
     ) -> BoxFuture<Fallible<Page<ProviderItem>>>;
 
+    /// Probe remote playback metadata for `HEAD` without starting an upstream
+    /// audio stream or acquiring a stream read permit.
+    fn probe_head(
+        &self,
+        ctx: &Ctx,
+        user: &UserName,
+        track: EntityRef,
+        accept: Vec<FormatPref>,
+    ) -> BoxFuture<Fallible<StreamHead>>;
+
     /// Open a remote track for streaming (`Bytes`, `Timed`, or `ClientDrm`).
     fn open(
         &self,
@@ -334,8 +373,12 @@ pub trait Providers: Port {
         offset: Duration,
     ) -> BoxFuture<Fallible<Opened>>;
 
-    /// Synchronous in-memory snapshot cache lookup used by `Entities::enqueue_pending`
-    /// and `Entities::materialize` to avoid network round-trips on hot paths.
+    /// Synchronous, memory-only snapshot of `user`'s linked provider accounts
+    /// and live supervisor health. Never performs SQLite or network I/O.
+    fn account_view(&self, user: &UserName) -> AccountView;
+
+    /// Synchronous in-memory snapshot cache lookup used by `Entities::materialize`
+    /// to avoid network round-trips on hot paths.
     fn cached_snapshot(&self, user: &UserName, entity_ref: &EntityRef) -> Option<ProviderItem>;
 
     /// Issue a short-lived Apple Music client playback session for an

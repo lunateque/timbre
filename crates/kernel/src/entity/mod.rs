@@ -7,11 +7,13 @@
 //! unreserved and legal in Windows, macOS, and Linux file names).
 
 mod art;
+mod delivery;
 mod model;
 #[cfg(test)]
 mod tests;
 
 pub use art::*;
+pub use delivery::*;
 pub use model::*;
 
 use std::fmt;

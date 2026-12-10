@@ -20,6 +20,7 @@ use disposition::format_attachment;
 use range::{RangeResult, parse_range};
 use timbre_kernel::http::{Body, Method, Request, Response};
 use timbre_kernel::media::{Asset, Outcome, RangeAsk, Transcoded};
+use timbre_kernel::providers::TimedStream;
 
 /// Per-request options for [`serve_asset`].
 #[derive(Clone, Debug, Default)]
@@ -36,31 +37,39 @@ pub struct ServeOptions {
 pub fn serve_asset(request: &Request, asset: Box<dyn Asset>, opts: &ServeOptions) -> Response {
     let meta = asset.meta().clone();
     let etag = format_strong_etag(&meta.validator);
-    let last_modified = format_http_date(meta.modified);
+    let last_modified = meta.modified.map(format_http_date);
     let client = opts.client.as_deref();
     let is_head = request.method == Method::Head;
     let is_get_or_head = matches!(request.method, Method::Get | Method::Head);
 
     // RFC 9110 section 13.2.2: If-None-Match takes precedence over
     // If-Modified-Since; on non-GET/HEAD methods a match answers 412 and
-    // If-Modified-Since / Range are ignored.
+    // If-Modified-Since / Range are ignored. Remote sources with no mtime
+    // (`modified == None`) skip If-Modified-Since and omit Last-Modified.
     if has_if_none_match(&request.headers) {
         if if_none_match(&request.headers, &meta.validator) {
             drop(asset.deliver(Outcome::NotModified, RangeAsk::None, client));
             let status = if is_get_or_head { 304 } else { 412 };
-            return Response::new(status)
-                .with_header("etag", etag.as_bytes())
-                .with_header("last-modified", last_modified.as_bytes())
-                .with_header("cache-control", b"private, no-cache")
-                .with_header("x-content-type-options", b"nosniff");
+            return with_optional_last_modified(
+                Response::new(status)
+                    .with_header("etag", etag.as_bytes())
+                    .with_header("cache-control", b"private, no-cache")
+                    .with_header("x-content-type-options", b"nosniff"),
+                last_modified.as_deref(),
+            );
         }
-    } else if is_get_or_head && if_modified_since(&request.headers, meta.modified) {
+    } else if is_get_or_head
+        && let Some(modified) = meta.modified
+        && if_modified_since(&request.headers, modified)
+    {
         drop(asset.deliver(Outcome::NotModified, RangeAsk::None, client));
-        return Response::new(304)
-            .with_header("etag", etag.as_bytes())
-            .with_header("last-modified", last_modified.as_bytes())
-            .with_header("cache-control", b"private, no-cache")
-            .with_header("x-content-type-options", b"nosniff");
+        return with_optional_last_modified(
+            Response::new(304)
+                .with_header("etag", etag.as_bytes())
+                .with_header("cache-control", b"private, no-cache")
+                .with_header("x-content-type-options", b"nosniff"),
+            last_modified.as_deref(),
+        );
     }
 
     let range_result = if !is_get_or_head {
@@ -81,12 +90,14 @@ pub fn serve_asset(request: &Request, asset: Box<dyn Asset>, opts: &ServeOptions
         RangeResult::Unsatisfiable(asked) => {
             drop(asset.deliver(Outcome::Unsatisfiable, asked, client));
             let content_range = format!("bytes */{}", meta.size);
-            Response::new(416)
-                .with_header("content-range", content_range.as_bytes())
-                .with_header("etag", etag.as_bytes())
-                .with_header("last-modified", last_modified.as_bytes())
-                .with_header("cache-control", b"private, no-cache")
-                .with_header("x-content-type-options", b"nosniff")
+            with_optional_last_modified(
+                Response::new(416)
+                    .with_header("content-range", content_range.as_bytes())
+                    .with_header("etag", etag.as_bytes())
+                    .with_header("cache-control", b"private, no-cache")
+                    .with_header("x-content-type-options", b"nosniff"),
+                last_modified.as_deref(),
+            )
         }
         RangeResult::Satisfied(span) => {
             let asked = RangeAsk::Single(span);
@@ -98,7 +109,7 @@ pub fn serve_asset(request: &Request, asset: Box<dyn Asset>, opts: &ServeOptions
                 span.len(),
                 Some(&content_range),
                 &etag,
-                &last_modified,
+                last_modified.as_deref(),
                 opts,
                 body,
             )
@@ -111,11 +122,18 @@ pub fn serve_asset(request: &Request, asset: Box<dyn Asset>, opts: &ServeOptions
                 meta.size,
                 None,
                 &etag,
-                &last_modified,
+                last_modified.as_deref(),
                 opts,
                 body,
             )
         }
+    }
+}
+
+fn with_optional_last_modified(resp: Response, last_modified: Option<&str>) -> Response {
+    match last_modified {
+        Some(value) => resp.with_header("last-modified", value.as_bytes()),
+        None => resp,
     }
 }
 
@@ -147,20 +165,22 @@ fn asset_response(
     length: u64,
     content_range: Option<&str>,
     etag: &str,
-    last_modified: &str,
+    last_modified: Option<&str>,
     opts: &ServeOptions,
     body: Body,
 ) -> Response {
     let len = length.to_string();
-    let mut resp = Response::new(status)
-        .with_header("content-type", meta.mime.as_bytes())
-        .with_header("content-length", len.as_bytes())
-        .with_header("accept-ranges", b"bytes")
-        .with_header("etag", etag.as_bytes())
-        .with_header("last-modified", last_modified.as_bytes())
-        .with_header("cache-control", b"private, no-cache")
-        .with_header("x-content-type-options", b"nosniff")
-        .with_body(body);
+    let mut resp = with_optional_last_modified(
+        Response::new(status)
+            .with_header("content-type", meta.mime.as_bytes())
+            .with_header("content-length", len.as_bytes())
+            .with_header("accept-ranges", b"bytes")
+            .with_header("etag", etag.as_bytes())
+            .with_header("cache-control", b"private, no-cache")
+            .with_header("x-content-type-options", b"nosniff")
+            .with_body(body),
+        last_modified,
+    );
     if let Some(range) = content_range {
         resp = resp.with_header("content-range", range.as_bytes());
     }
@@ -196,5 +216,137 @@ pub fn serve_transcoded(transcoded: Transcoded, head_only: bool) -> Response {
             Some(stream) => resp.with_body(Body::Stream(stream)),
             None => resp,
         }
+    }
+}
+
+/// Turn a [`TimedStream`] into an HTTP `200 OK` chunked response carrying
+/// `Accept-Ranges: none`, `Cache-Control: no-store`, and `X-Timbre-Start-Ms`.
+#[must_use]
+pub fn serve_timed(stream: TimedStream) -> Response {
+    let start_ms = u64::try_from(stream.actual_start.as_millis())
+        .unwrap_or(u64::MAX)
+        .to_string();
+    Response::new(200)
+        .with_header("content-type", stream.mime.as_bytes())
+        .with_header("accept-ranges", b"none")
+        .with_header("cache-control", b"no-store")
+        .with_header("x-content-type-options", b"nosniff")
+        .with_header("x-timbre-start-ms", start_ms.as_bytes())
+        .with_body(Body::Stream(stream.body))
+}
+
+/// Answer a `HEAD` probe for a remote `Timed` track without opening an
+/// upstream audio transfer (`Accept-Ranges: none`, `Cache-Control: no-store`,
+/// no `Content-Length`, no `X-Timbre-Start-Ms`).
+#[must_use]
+pub fn serve_timed_head(mime: &str) -> Response {
+    Response::new(200)
+        .with_header("content-type", mime.as_bytes())
+        .with_header("accept-ranges", b"none")
+        .with_header("cache-control", b"no-store")
+        .with_header("x-content-type-options", b"nosniff")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::borrow::Cow;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use timbre_kernel::Fallible;
+    use timbre_kernel::http::Chunks;
+    use timbre_kernel::media::{AssetMeta, AssetValidator};
+
+    struct OneChunk(Option<Vec<u8>>);
+
+    impl Chunks for OneChunk {
+        fn poll_chunk(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Fallible<Vec<u8>>>> {
+            Poll::Ready(self.get_mut().0.take().map(Ok))
+        }
+    }
+
+    struct RemoteNoMtimeAsset(AssetMeta);
+
+    impl Asset for RemoteNoMtimeAsset {
+        fn meta(&self) -> &AssetMeta {
+            &self.0
+        }
+
+        fn deliver(
+            self: Box<Self>,
+            outcome: Outcome,
+            _: RangeAsk,
+            _: Option<&str>,
+        ) -> Option<Pin<Box<dyn Chunks + Send + Sync>>> {
+            match outcome {
+                Outcome::Full | Outcome::Partial(_) => {
+                    Some(Box::pin(OneChunk(Some(b"0123456789".to_vec()))))
+                }
+                _ => None,
+            }
+        }
+    }
+
+    fn test_req(headers: &[(&str, &str)]) -> Request {
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        Request {
+            method: Method::Get,
+            path: "/stream".to_owned(),
+            param: None,
+            params: Vec::new(),
+            query: Vec::new(),
+            headers: headers
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), v.as_bytes().to_vec()))
+                .collect(),
+            peer: SocketAddr::new(ip, 1234),
+            client: ip,
+            from_trusted_proxy: false,
+            body: Body::Empty,
+        }
+    }
+
+    #[test]
+    fn remote_asset_without_mtime_skips_if_modified_since_and_omits_last_modified() {
+        let meta = AssetMeta {
+            size: 10,
+            modified: None,
+            validator: AssetValidator::from_bytes(&[0xde, 0xad]),
+            mime: Cow::Owned("audio/ogg".to_owned()),
+            container: "ogg".to_owned(),
+            codec: "vorbis".to_owned(),
+        };
+
+        // Any If-Modified-Since header must still serve 200 (never spurious 304).
+        let resp = serve_asset(
+            &test_req(&[("if-modified-since", "Sun, 06 Nov 2099 08:49:37 GMT")]),
+            Box::new(RemoteNoMtimeAsset(meta.clone())),
+            &ServeOptions::default(),
+        );
+        assert_eq!(resp.status, 200);
+        assert!(resp.header("last-modified").is_none());
+        assert_eq!(resp.header("etag"), Some(b"\"dead\"".as_slice()));
+
+        // Matching If-None-Match still returns 304 without Last-Modified.
+        let not_mod = serve_asset(
+            &test_req(&[("if-none-match", "\"dead\"")]),
+            Box::new(RemoteNoMtimeAsset(meta)),
+            &ServeOptions::default(),
+        );
+        assert_eq!(not_mod.status, 304);
+        assert!(not_mod.header("last-modified").is_none());
+        assert_eq!(not_mod.header("etag"), Some(b"\"dead\"".as_slice()));
+
+        // Timed HEAD omits Content-Length and X-Timbre-Start-Ms.
+        let head = serve_timed_head("audio/mpeg");
+        assert_eq!(head.status, 200);
+        assert_eq!(head.header("accept-ranges"), Some(b"none".as_slice()));
+        assert_eq!(head.header("cache-control"), Some(b"no-store".as_slice()));
+        assert!(head.header("content-length").is_none());
+        assert!(head.header("x-timbre-start-ms").is_none());
     }
 }
