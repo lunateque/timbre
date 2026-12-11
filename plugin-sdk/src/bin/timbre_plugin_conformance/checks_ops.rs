@@ -3,6 +3,7 @@
 
 use crate::args::{CheckResult, CheckStatus, CliOptions};
 use crate::checks::check_ping_pong;
+use crate::checks_discovery::Seen;
 use crate::session::{PluginSession, RpcOutcome};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -39,6 +40,7 @@ pub(crate) fn check_search(
     opts: &CliOptions,
     tracks: &mut Vec<String>,
     collections: &mut Vec<String>,
+    seen: &mut Seen,
 ) -> CheckResult {
     let query = opts.fixtures.queries.first().map_or("test", String::as_str);
     let params = json!({ "query": query, "limit": 5, "offset": 0 });
@@ -47,6 +49,7 @@ pub(crate) fn check_search(
             let Some(items) = val.get("items").and_then(Value::as_array) else {
                 return fail("ops.search", "search response missing `items` array");
             };
+            seen.absorb(items);
             for item in items {
                 let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
                 let id = item

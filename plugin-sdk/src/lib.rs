@@ -11,6 +11,7 @@
 mod dispatch;
 pub mod frame;
 mod frame_io;
+pub mod lyrics;
 pub mod protocol;
 pub mod runtime;
 pub mod sys;
@@ -20,6 +21,7 @@ pub use frame::{
     FLAG_END, Frame, FrameError, FrameHeader, FrameType, HEADER_LEN, HELLO_MAGIC,
     MAX_CONTROL_FRAME, MAX_DATA_FRAME, read_frame, write_frame,
 };
+pub use lyrics::{LyricLine, parse_lrc};
 pub use protocol::{
     AccountContext, AuthKind, Capability, CredentialsUpdatedPayload, Delivery, GoAwayPayload,
     HostHello, PROTOCOL_VERSION, PluginError, PluginHello, Request,

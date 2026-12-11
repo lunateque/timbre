@@ -1,6 +1,8 @@
 //! Catalog browsing, lyrics, genres, and search endpoints.
 
-use crate::support::{ApiError, actor, blocking_response, cursor_for_offset, path_param};
+use crate::support::{
+    ApiError, actor, async_scoped_response, blocking_response, cursor_for_offset, path_param,
+};
 use timbre_edge_api::convert::{
     album_wire, artist_wire, genre_wire, lyrics_wire, page_wire, track_wire,
 };
@@ -12,7 +14,9 @@ use timbre_edge_api::model_catalog::{
 use timbre_edge_api::params;
 use timbre_kernel::activity::{Activity, AlbumActivityList};
 use timbre_kernel::catalog::{AlbumOrder, Catalog, SearchWindow, SearchWindows};
+use timbre_kernel::entity::{EntityKind, EntityRef};
 use timbre_kernel::http::{Request, Response};
+use timbre_kernel::providers::ProviderDiscovery;
 use timbre_kernel::{BoxFuture, Ctx, Fallible, MAX_PAGE_LIMIT, PageRequest};
 
 const DEFAULT_BROWSE_LIMIT: usize = 50;
@@ -266,8 +270,11 @@ pub(crate) fn track(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
     })
 }
 
-/// `GET /api/v1/tracks/{id}/lyrics`.
+/// `GET /api/v1/tracks/{id}/lyrics`; remote ids (`provider~native`) ask the provider.
 pub(crate) fn track_lyrics(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
+    if path_param(&req, "id").is_ok_and(|id| id.contains('~')) {
+        return remote_lyrics(ctx, req);
+    }
     blocking_response(ctx, req, |ctx, req| {
         let catalog = ctx
             .ports()
@@ -292,6 +299,24 @@ pub(crate) fn track_lyrics(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Respons
             }
         }
         Ok(json_ok(&LyricsListWire { lyrics }))
+    })
+}
+
+fn remote_lyrics(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
+    async_scoped_response(ctx, req, false, |ctx, req| async move {
+        let user = actor(&ctx)?;
+        let track = EntityRef::parse_wire(EntityKind::Track, path_param(&req, "id")?)
+            .ok()
+            .filter(|r| !r.is_local())
+            .ok_or_else(|| ApiError::invalid_param("Invalid track identifier."))?;
+        let discovery = ctx
+            .ports()
+            .get::<dyn ProviderDiscovery>()
+            .ok_or_else(|| ApiError::unavailable("External providers service is not available."))?;
+        let lyrics = discovery.lyrics(&ctx, &user, track).await?;
+        Ok(json_ok(&LyricsListWire {
+            lyrics: lyrics.into_iter().map(lyrics_wire).collect(),
+        }))
     })
 }
 

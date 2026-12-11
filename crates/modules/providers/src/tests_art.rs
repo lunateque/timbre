@@ -22,6 +22,7 @@ use timbre_kernel::entity::{ArtId, ProviderId};
 use timbre_kernel::guard::{Denial, Extraction, Guard};
 use timbre_kernel::http::{Body, Method, Request, Response};
 use timbre_kernel::identity::{Identity, Permission, UserName};
+use timbre_kernel::providers::SearchQuery as Q;
 use timbre_kernel::providers::{LinkCompletion, Providers, RemoteArtwork};
 use timbre_kernel::route::RouteMatch;
 use timbre_kernel::testing::Shared;
@@ -379,7 +380,7 @@ fn remote_art_enforces_account_on_miss_resizes_and_serves_cached_hits_to_other_u
             .await
             .expect("link alice");
         let search = providers
-            .search(&root_ctx, &alice, &fixture, "q".to_owned(), 5, 0)
+            .search(&root_ctx, &alice, &fixture, Q::any_kind("q"), 5, 0)
             .await
             .expect("search");
         let art_wire = search.items.items[0]

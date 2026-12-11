@@ -90,6 +90,7 @@ pub fn register(registry: &mut Registry) -> Fallible {
     let service = Arc::new(EntitiesService::default());
     registry.config_check(configure);
     registry.migration("entities", 1, include_str!("schema.sql"))?;
+    registry.migration("entities", 2, include_str!("meta.sql"))?;
     registry.provide::<dyn Entities>(service.clone())?;
     registry.provide::<dyn EntitiesState>(service)?;
     registry.on::<ProviderUnlinked>(on_provider_unlinked);

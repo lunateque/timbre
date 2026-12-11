@@ -8,11 +8,14 @@ SQLite vault (`providers_account`, `providers_secret`) with atomic `0o600`
 `providers.key` and length-prefixed AAD, maintains synchronous memory-only
 `AccountView` and per-user weighed snapshot LRU caches, serves remote audio
 (`Bytes`, `Timed`, `ClientDrm`) with per-`(user, provider)` read permits, and
-caches server-hashed remote artwork (`pa~<32-hex>`) in a 512 MiB disk LRU.
+caches server-hashed remote artwork (`pa~<32-hex>`, salted per user for
+account-scoped items) in a 512 MiB disk LRU.
 
 ## Ports
 
-- Provides: `Providers`, `RemoteArtwork`
+- Provides: `Providers`, `RemoteArtwork`, `ProviderDiscovery` (lyrics, album,
+  artist, related, station and library writes, each gated by the plugin's
+  advertised capability)
 
 ## Signals
 

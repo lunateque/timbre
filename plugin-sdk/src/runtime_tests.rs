@@ -84,6 +84,7 @@ impl ProviderHandler for TestHandler {
             deliveries: vec![Delivery::Bytes],
             capabilities: vec![Capability::Read],
             fetch_hosts: vec![],
+            account_optional: false,
         }
     }
 

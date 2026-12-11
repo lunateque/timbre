@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 use timbre_edge_image::remote_art_hash;
 use timbre_edge_sqlite::rusqlite::{OptionalExtension as _, params};
-use timbre_kernel::entity::{ArtHash, ProviderId};
+use timbre_kernel::entity::{ArtHash, ArtId, ProviderId, SnapshotScope};
 use timbre_kernel::providers::ProviderItem;
 use timbre_kernel::{Ctx, Fallible, Secret};
 
@@ -92,7 +92,22 @@ impl ArtMappings {
         let Some(art_key) = item.art_key.as_deref() else {
             return Ok(());
         };
-        let hash = remote_art_hash(provider, art_key);
+        // The stamped id already carries the user salt of account-scoped art;
+        // without it only public art can be hashed here.
+        let stamped = item
+            .snapshot
+            .art_id
+            .as_deref()
+            .and_then(|id| ArtId::parse(id).ok())
+            .and_then(|id| match id {
+                ArtId::Remote(hash) => Some(hash),
+                ArtId::Local(_) => None,
+            });
+        let hash = match (stamped, item.scope) {
+            (Some(hash), _) => hash,
+            (None, SnapshotScope::Public) => remote_art_hash(provider, art_key),
+            (None, SnapshotScope::Account) => return Ok(()),
+        };
         let url = item.art_url.as_ref().map(|s| s.expose().as_str());
         let exp = item
             .art_url_expires_at_ms

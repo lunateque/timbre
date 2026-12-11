@@ -213,7 +213,7 @@ pub enum PluginFailure {
         remote_code: String,
         /// Sanitized HTTP status (`400..=599`).
         status: u16,
-        /// Remote diagnostic message (untrusted; logs only).
+        /// Remote diagnostic message; reaches users only when `shareable` accepts it.
         message: String,
         /// Whether the plugin marked this failure retryable.
         retryable: bool,
@@ -292,7 +292,28 @@ impl Failure for PluginFailure {
             Self::Failed { .. } => {
                 "The music provider is currently unavailable after repeated failures."
             }
+            Self::RpcError {
+                status, message, ..
+            } if shareable(*status, message) => message,
             Self::RpcError { .. } => "The music provider returned an error.",
         }
     }
+}
+
+/// Statuses whose plugin message tells the listener what to do next (link an
+/// account, wait, pick another track).
+const SHAREABLE_STATUSES: [u16; 7] = [401, 403, 404, 409, 410, 429, 451];
+const MAX_SHARED_MESSAGE_CHARS: usize = 240;
+
+/// Whether a plugin's own error message may reach the client: an actionable
+/// status and one short line of plain text with no link, since signed CDN
+/// URLs and stack traces must never leave the server.
+fn shareable(status: u16, message: &str) -> bool {
+    let trimmed = message.trim();
+    SHAREABLE_STATUSES.contains(&status)
+        && !trimmed.is_empty()
+        && trimmed.chars().count() <= MAX_SHARED_MESSAGE_CHARS
+        && !trimmed.chars().any(char::is_control)
+        && !trimmed.contains("://")
+        && !trimmed.contains('{')
 }

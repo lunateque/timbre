@@ -21,6 +21,16 @@ struct ProviderSlot {
 }
 
 impl ProviderSlot {
+    fn requires_account(&self) -> bool {
+        if let Some(admin) = self.entry.requires_account {
+            return admin;
+        }
+        self.client
+            .as_ref()
+            .and_then(PluginClient::descriptor)
+            .is_none_or(|desc| !desc.account_optional)
+    }
+
     fn health(&self) -> ProviderHealth {
         self.client
             .as_ref()
@@ -28,14 +38,15 @@ impl ProviderSlot {
     }
 
     fn descriptor(&self) -> ProviderDescriptor {
-        if let Some(desc) = self.client.as_ref().and_then(PluginClient::descriptor) {
+        if let Some(mut desc) = self.client.as_ref().and_then(PluginClient::descriptor) {
+            desc.account_optional = !self.requires_account();
             return desc;
         }
         ProviderDescriptor {
             id: self.entry.id.clone(),
             display_name: self.entry.id.as_str().to_owned(),
             version: "unknown".to_owned(),
-            auth_kind: if self.entry.requires_account {
+            auth_kind: if self.requires_account() {
                 ProviderAuthKind::TokenPaste
             } else {
                 ProviderAuthKind::None
@@ -43,6 +54,8 @@ impl ProviderSlot {
             deliveries: Vec::new(),
             supports_search: false,
             supports_collections: false,
+            capabilities: Vec::new(),
+            account_optional: !self.requires_account(),
         }
     }
 
@@ -248,7 +261,7 @@ impl SupervisorPool {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .get(provider)
-            .map(|slot| slot.entry.requires_account)
+            .map(ProviderSlot::requires_account)
     }
 
     /// Return the effective outbound host allowlist for `provider`.
@@ -278,7 +291,7 @@ impl SupervisorPool {
             .map(|slot| SlotSummary {
                 descriptor: slot.descriptor(),
                 health: slot.health(),
-                requires_account: slot.entry.requires_account,
+                requires_account: slot.requires_account(),
             })
             .collect()
     }
@@ -292,7 +305,7 @@ impl SupervisorPool {
             .map(|slot| SlotSummary {
                 descriptor: slot.descriptor(),
                 health: slot.health(),
-                requires_account: slot.entry.requires_account,
+                requires_account: slot.requires_account(),
             })
     }
 

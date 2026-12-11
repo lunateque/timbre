@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod catalog;
+mod discovery;
 
 use catalog::{
     DEFAULT_CRASH_OFFSET, DEFAULT_TIMED_BYTES, FIXTURE_TRACK_SIZE, catalog_items, locate_track,
@@ -81,6 +82,31 @@ fn stream_pattern(
 }
 
 struct FixtureProvider;
+
+/// `TIMBRE_FIXTURE_LEGACY` advertises only the original six operations, the
+/// way plugins built before the discovery operations do.
+fn capabilities() -> Vec<Capability> {
+    let mut caps = vec![
+        Capability::Search,
+        Capability::Fetch,
+        Capability::Collections,
+        Capability::Locate,
+        Capability::Read,
+        Capability::Timed,
+    ];
+    if std::env::var_os("TIMBRE_FIXTURE_LEGACY").is_none() {
+        caps.extend([
+            Capability::Lyrics,
+            Capability::Album,
+            Capability::Artist,
+            Capability::Related,
+            Capability::Station,
+            Capability::LibraryWrite,
+            Capability::TypedCollections,
+        ]);
+    }
+    caps
+}
 
 impl FixtureProvider {
     fn handle_search(ctx: &RequestCtx, params: &Value) -> Result<ResponseOutcome, PluginError> {
@@ -265,15 +291,9 @@ impl ProviderHandler for FixtureProvider {
             plugin_version: "0.1.0".to_owned(),
             auth_kind: AuthKind::OAuthPkce,
             deliveries: vec![Delivery::Bytes, Delivery::Timed, Delivery::ClientDrm],
-            capabilities: vec![
-                Capability::Search,
-                Capability::Fetch,
-                Capability::Collections,
-                Capability::Locate,
-                Capability::Read,
-                Capability::Timed,
-            ],
+            capabilities: capabilities(),
             fetch_hosts: vec!["cdn.fixture.invalid".to_owned()],
+            account_optional: std::env::var_os("TIMBRE_FIXTURE_ACCOUNT_OPTIONAL").is_some(),
         }
     }
 
@@ -285,9 +305,13 @@ impl ProviderHandler for FixtureProvider {
         match req.op.as_str() {
             "search" => Self::handle_search(ctx, &req.params),
             "fetch" => Self::handle_fetch(&req.params),
-            "collections" => Ok(ResponseOutcome::json(json!({
-                "items": catalog_items(&["pl1"]), "total": 1, "has_more": false
-            }))),
+            "collections" => discovery::collections(&req.params),
+            "lyrics" => discovery::lyrics(&req.params),
+            "album" => discovery::album(&req.params),
+            "artist" => discovery::artist(&req.params),
+            "related" => discovery::related(&req.params),
+            "station" => discovery::station(&req.params),
+            "library.write" => discovery::library_write(&req.params),
             "collection_items" => Self::handle_collection_items(&req.params),
             "locate" => locate_track(&req.params).map(ResponseOutcome::json),
             "read" => Self::handle_read(&req.params),

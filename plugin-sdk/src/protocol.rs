@@ -66,6 +66,20 @@ pub enum Capability {
     Read,
     /// Time-seekable streaming through plugin `DATA` frames.
     Timed,
+    /// Plain and synced lyrics (`lyrics` op).
+    Lyrics,
+    /// Album page with tracklist (`album` op).
+    Album,
+    /// Artist page with top tracks, discography and similar artists (`artist` op).
+    Artist,
+    /// Tracks related to a seed track (`related` op).
+    Related,
+    /// Radio / personal wave with listening feedback (`station` op).
+    Station,
+    /// Likes and playlist edits on the provider account (`library.write` op).
+    LibraryWrite,
+    /// `collections` honours the `collection_kind` parameter.
+    TypedCollections,
 }
 
 /// Plugin handshake payload encoded in the plugin's `TPV1` `Hello` frame.
@@ -88,6 +102,10 @@ pub struct PluginHello {
     pub capabilities: Vec<Capability>,
     /// Hostnames permitted for host-side `edge/fetch` HTTP/HLS/artwork requests.
     pub fetch_hosts: Vec<String>,
+    /// Search and playback work without a linked account even though
+    /// `auth_kind` offers linking (linking then adds personal collections).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub account_optional: bool,
 }
 
 /// Per-user provider account credentials attached to a [`Request`].
@@ -278,6 +296,7 @@ mod tests {
             deliveries: vec![Delivery::Bytes, Delivery::Timed, Delivery::ClientDrm],
             capabilities: vec![Capability::Search, Capability::Read],
             fetch_hosts: vec!["cdn.fixture.invalid".to_owned()],
+            account_optional: false,
         };
         let encoded = serde_json::to_string(&hello).unwrap();
         let decoded: PluginHello = serde_json::from_str(&encoded).unwrap();

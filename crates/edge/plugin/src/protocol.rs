@@ -6,7 +6,7 @@ use crate::failures::{PluginFailure, ProtocolViolation};
 use crate::frame::{HELLO_MAGIC, MAX_DATA_FRAME, PROTOCOL_VERSION};
 use serde::{Deserialize, Serialize};
 use timbre_kernel::entity::{Delivery, ProviderId};
-use timbre_kernel::providers::{ProviderAuthKind, ProviderDescriptor};
+use timbre_kernel::providers::{ProviderAuthKind, ProviderCapability, ProviderDescriptor};
 use timbre_kernel::{Fallible, Secret};
 
 /// Maximum UTF-8 byte length permitted for `display_name` in `PluginHello`.
@@ -168,6 +168,45 @@ pub enum PluginCapability {
     Read,
     /// Time-seekable streaming through plugin `DATA` frames.
     Timed,
+    /// Plain and synced lyrics (`lyrics`).
+    Lyrics,
+    /// Album page with tracklist (`album`).
+    Album,
+    /// Artist page (`artist`).
+    Artist,
+    /// Related tracks (`related`).
+    Related,
+    /// Radio / personal wave with feedback (`station`).
+    Station,
+    /// Likes and playlist edits on the provider account (`library.write`).
+    LibraryWrite,
+    /// `collections` filtered by `collection_kind`.
+    TypedCollections,
+    /// A capability this host does not know; ignored so newer plugins still load.
+    #[serde(other)]
+    Unknown,
+}
+
+impl PluginCapability {
+    /// The kernel capability, `None` for [`PluginCapability::Unknown`].
+    pub const fn to_kernel(self) -> Option<ProviderCapability> {
+        Some(match self {
+            Self::Search => ProviderCapability::Search,
+            Self::Fetch => ProviderCapability::Fetch,
+            Self::Collections => ProviderCapability::Collections,
+            Self::Locate => ProviderCapability::Locate,
+            Self::Read => ProviderCapability::Read,
+            Self::Timed => ProviderCapability::Timed,
+            Self::Lyrics => ProviderCapability::Lyrics,
+            Self::Album => ProviderCapability::Album,
+            Self::Artist => ProviderCapability::Artist,
+            Self::Related => ProviderCapability::Related,
+            Self::Station => ProviderCapability::Station,
+            Self::LibraryWrite => ProviderCapability::LibraryWrite,
+            Self::TypedCollections => ProviderCapability::TypedCollections,
+            Self::Unknown => return None,
+        })
+    }
 }
 
 /// Plugin-to-host `HELLO` body serialized after the 4-byte `TPV1` magic prefix.
@@ -191,6 +230,10 @@ pub struct PluginHello {
     /// Upstream hostnames permitted for host-side `edge/fetch` redirects.
     #[serde(default)]
     pub fetch_hosts: Vec<String>,
+    /// Search and playback work without a linked account even though
+    /// `auth_kind` offers linking.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub account_optional: bool,
 }
 
 impl PluginHello {
@@ -245,6 +288,17 @@ impl PluginHello {
             deliveries,
             supports_search: self.capabilities.contains(&PluginCapability::Search),
             supports_collections: self.capabilities.contains(&PluginCapability::Collections),
+            capabilities: {
+                let mut caps: Vec<ProviderCapability> = self
+                    .capabilities
+                    .iter()
+                    .filter_map(|c| c.to_kernel())
+                    .collect();
+                caps.sort_unstable();
+                caps.dedup();
+                caps
+            },
+            account_optional: self.account_optional || self.auth_kind == WireAuthKind::None,
         })
     }
 

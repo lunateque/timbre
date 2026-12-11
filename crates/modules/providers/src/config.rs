@@ -72,7 +72,9 @@ pub(crate) struct PluginEntry {
     pub(crate) allowed_hosts: Vec<String>,
     pub(crate) extra_hosts: Vec<String>,
     pub(crate) proxy_url: Option<Secret<String>>,
-    pub(crate) requires_account: bool,
+    /// Admin override; `None` follows the plugin's `HELLO` (fail-safe `true`
+    /// until the plugin has said otherwise).
+    pub(crate) requires_account: Option<bool>,
 }
 
 /// Resolved runtime settings for the `providers` module.
@@ -207,7 +209,7 @@ fn parse_plugin_entry(raw_id: &str, entry: RawPluginSection) -> Fallible<PluginE
         allowed_hosts: entry.allowed_hosts,
         extra_hosts: entry.extra_hosts,
         proxy_url,
-        requires_account: entry.requires_account.unwrap_or(true),
+        requires_account: entry.requires_account,
     })
 }
 

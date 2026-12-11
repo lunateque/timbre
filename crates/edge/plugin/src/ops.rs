@@ -17,7 +17,9 @@ use serde::de::DeserializeOwned;
 use std::time::Duration;
 use timbre_kernel::Fallible;
 use timbre_kernel::entity::{EntityRef, ProviderId};
-use timbre_kernel::providers::{FormatPref, LinkCompletion, LinkStart, ProviderItem};
+use timbre_kernel::providers::{
+    CollectionKind, FormatPref, LinkCompletion, LinkStart, ProviderItem, SearchQuery,
+};
 
 /// Typed result of a provider plugin `search` RPC.
 #[derive(Clone, Debug)]
@@ -64,13 +66,15 @@ impl PluginClient {
         &self,
         provider: &ProviderId,
         account: Option<PluginAccount>,
-        query: &str,
+        query: &SearchQuery,
         limit: usize,
         offset: usize,
         deadline: Duration,
     ) -> Fallible<PluginSearchOutcome> {
+        let kinds: Vec<&str> = query.kinds.iter().map(|k| k.as_str()).collect();
         let params = serde_json::json!({
-            "query": query,
+            "query": query.text,
+            "kinds": kinds,
             "limit": limit,
             "offset": offset,
         });
@@ -100,7 +104,8 @@ impl PluginClient {
         deadline: Duration,
     ) -> Fallible<Vec<ProviderItem>> {
         let wire_refs: Vec<String> = refs.iter().map(EntityRef::encode_wire).collect();
-        let params = serde_json::json!({ "refs": wire_refs });
+        let kinds: Vec<&str> = refs.iter().map(|r| r.kind.as_str()).collect();
+        let params = serde_json::json!({ "refs": wire_refs, "kinds": kinds });
         let value = self.call("fetch", account, params, deadline).await?;
         let wire: WireFetchResp = decode_value(value)?;
         let mut items = Vec::with_capacity(wire.items.len());
@@ -118,11 +123,13 @@ impl PluginClient {
         &self,
         provider: &ProviderId,
         account: Option<PluginAccount>,
+        kind: CollectionKind,
         limit: usize,
         offset: usize,
         deadline: Duration,
     ) -> Fallible<PluginCollectionPage> {
         let params = serde_json::json!({
+            "collection_kind": kind.as_str(),
             "limit": limit,
             "offset": offset,
         });
@@ -155,6 +162,7 @@ impl PluginClient {
         let params = serde_json::json!({
             "collection": collection.encode_wire(),
             "native": collection.native.as_str(),
+            "kind": collection.kind.as_str(),
             "limit": limit,
             "offset": offset,
         });

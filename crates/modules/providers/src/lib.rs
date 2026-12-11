@@ -7,6 +7,7 @@ mod accounts;
 mod art;
 mod browse;
 mod config;
+mod discovery;
 pub mod failures;
 mod flight;
 pub mod log_events;
@@ -22,6 +23,8 @@ mod tests;
 #[cfg(test)]
 mod tests_art;
 #[cfg(test)]
+mod tests_discovery;
+#[cfg(test)]
 mod tests_locators;
 
 pub use config::{ArtFetchPolicyOverride, StreamFetchPolicyOverride};
@@ -30,7 +33,7 @@ use crate::config::Settings;
 use crate::failures::ProvidersFailure;
 use crate::service::{ProvidersCore, ProvidersService};
 use std::sync::Arc;
-use timbre_kernel::providers::{Providers, RemoteArtwork};
+use timbre_kernel::providers::{ProviderDiscovery, Providers, RemoteArtwork};
 use timbre_kernel::signals::UserRemoved;
 use timbre_kernel::{Ctx, Fallible, Port, Registry, log};
 
@@ -89,6 +92,7 @@ pub fn register(registry: &mut Registry) -> Fallible {
     registry.migration("providers", 1, include_str!("schema.sql"))?;
     registry.provide::<dyn Providers>(service.clone())?;
     registry.provide::<dyn RemoteArtwork>(service.clone())?;
+    registry.provide::<dyn ProviderDiscovery>(service.clone())?;
     registry.provide::<dyn ProvidersState>(service)?;
     registry.on::<UserRemoved>(on_user_removed);
     registry.job(log_events::SUPERVISE, supervisor::supervise_job)?;

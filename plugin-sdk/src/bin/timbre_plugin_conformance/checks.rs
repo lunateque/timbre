@@ -2,6 +2,7 @@
 //! conformance checks for `timbre-provider-v1` plugins.
 
 use crate::args::{CheckResult, CheckStatus, CliOptions};
+use crate::checks_discovery::{self, Seen};
 use crate::checks_ops::{
     check_cancel_race, check_collections, check_fetch, check_locate, check_search, fail,
     is_valid_host_pattern, pass, skip,
@@ -54,12 +55,14 @@ pub(crate) fn run_suite(opts: &CliOptions) -> Vec<CheckResult> {
 
     let mut discovered_tracks = opts.fixtures.track_ids.clone();
     let mut discovered_collections = opts.fixtures.collection_ids.clone();
+    let mut seen = Seen::default();
     if hello.capabilities.contains(&Capability::Search) {
         results.push(check_search(
             &mut session,
             opts,
             &mut discovered_tracks,
             &mut discovered_collections,
+            &mut seen,
         ));
     } else {
         results.push(skip("ops.search", "capability not declared"));
@@ -80,6 +83,10 @@ pub(crate) fn run_suite(opts: &CliOptions) -> Vec<CheckResult> {
     } else {
         results.push(skip("ops.collections", "capability not declared"));
     }
+
+    seen.tracks.extend(discovered_tracks.iter().cloned());
+    seen.tracks.dedup();
+    checks_discovery::run(&mut session, opts, &hello, &seen, &mut results);
 
     let mut proxied_track: Option<String> = None;
     if hello.capabilities.contains(&Capability::Locate) && !discovered_tracks.is_empty() {

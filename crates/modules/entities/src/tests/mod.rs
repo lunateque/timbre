@@ -43,7 +43,9 @@ fn materialize_resolve_sync_and_provider_unlinked_purge() {
     let alice_resolved = entities
         .resolve_stored(&ctx, &alice, EntityKind::Track, &["sc~t1", "sc~drm"])
         .expect("alice resolve");
-    assert!(matches!(alice_resolved[0], Resolved::Present(_)));
+    let stored = alice_resolved[0].entity().expect("t1 stored");
+    assert_eq!(stored.snapshot.meta, fakes::sample_meta());
+    assert_eq!(stored.snapshot.artists[0].role.as_deref(), Some("featured"));
     assert!(matches!(
         alice_resolved[1],
         Resolved::Unavailable {
@@ -69,6 +71,10 @@ fn materialize_resolve_sync_and_provider_unlinked_purge() {
         .sync_since(&ctx, &alice, SyncCursor::START, 2)
         .expect("sync p1");
     assert_eq!(p1.changes.len(), 2);
+    let EntityChange::Upsert { entity, .. } = &p1.changes[0] else {
+        panic!("first change is an upsert");
+    };
+    assert_eq!(entity.snapshot.meta, fakes::sample_meta());
     assert!(p1.has_more);
     let p2 = entities
         .sync_since(&ctx, &alice, p1.next_cursor, 2)

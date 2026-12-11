@@ -1,5 +1,6 @@
 //! Wire DTOs and conversions for `/api/v1/entities` and `entities` delta sync.
 
+use crate::model_meta::{ItemMetaWire, item_meta_wire};
 use crate::model_providers::ProviderArtistWire;
 use serde::Serialize;
 use timbre_kernel::entity::{
@@ -26,7 +27,7 @@ pub struct EntitySourceLinkWire {
 }
 
 /// Wire representation of one stored canonical remote [`Entity`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct EntityWire {
     /// Permanent canonical wire id (`<provider>~<native>`).
     pub id: String,
@@ -72,6 +73,9 @@ pub struct EntityWire {
     /// Account-scoped upstream liked flag when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_liked: Option<bool>,
+    /// Extended metadata keys.
+    #[serde(flatten)]
+    pub meta: ItemMetaWire,
     /// Snapshot revision number.
     pub rev: u64,
     /// Per-user sync sequence number.
@@ -84,7 +88,7 @@ pub struct EntityWire {
 }
 
 /// Response for `GET /api/v1/entities?ids=...`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct EntitiesBatchWire {
     /// Resolved entities (present or unavailable with preserved snapshot).
     pub entities: Vec<EntityWire>,
@@ -113,7 +117,7 @@ pub struct EntityAliasWire {
 }
 
 /// Keyset-paginated per-user `entities` delta sync page.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct EntitySyncWire {
     /// Highest committed per-user entity sequence number.
     pub latest_seq: u64,
@@ -141,7 +145,7 @@ pub fn entity_wire(entity: Entity, unavailable: Option<Unavailability>) -> Entit
         artists: s
             .artists
             .into_iter()
-            .map(|ArtistCreditRef { id, name }| ProviderArtistWire { id, name })
+            .map(|ArtistCreditRef { id, name, role }| ProviderArtistWire { id, name, role })
             .collect(),
         album_ref: s.album_ref,
         album_name: s.album_name,
@@ -155,6 +159,7 @@ pub fn entity_wire(entity: Entity, unavailable: Option<Unavailability>) -> Entit
         region: s.region,
         playable_formats: s.playable_formats,
         provider_liked: s.provider_liked,
+        meta: item_meta_wire(s.meta),
         rev: s.rev,
         seq: entity.seq,
         sources: entity.sources.into_iter().map(source_link_wire).collect(),

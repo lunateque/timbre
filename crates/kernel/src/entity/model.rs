@@ -2,7 +2,7 @@
 //! payloads shared across `entities`, `providers`, `activity`, `playlists`,
 //! `stream`, and protocol adapters.
 
-use super::{EntityKind, EntitySource, NativeId};
+use super::{EntityKind, EntityMeta, EntitySource, NativeId};
 use crate::SyncCursor;
 
 /// Maximum inline artist credits stored on one track or album snapshot.
@@ -202,10 +202,12 @@ pub struct ArtistCreditRef {
     pub id: String,
     /// Display name.
     pub name: String,
+    /// Credit role (`"main"`, `"featured"`, `"remixer"`, ...) when reported.
+    pub role: Option<String>,
 }
 
 /// Merged public + account metadata snapshot of one entity.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct EntitySnapshot {
     /// Display title (track, album, artist, or playlist name).
     pub title: String,
@@ -235,6 +237,8 @@ pub struct EntitySnapshot {
     pub playable_formats: Vec<String>,
     /// Account-scoped upstream liked state when known.
     pub provider_liked: Option<bool>,
+    /// Extended provider metadata.
+    pub meta: EntityMeta,
     /// Global monotonic revision counter of this snapshot.
     pub rev: u64,
 }
@@ -261,7 +265,7 @@ pub struct SourceLinkInfo {
 /// Effective playback delivery is derived per request via
 /// [`effective_delivery`](super::effective_delivery) rather than stored here so
 /// linking accounts or supervisor health changes never leave stale sync state.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Entity {
     /// Permanent canonical wire id (first-seen ref; never rewritten).
     pub canonical_id: String,
@@ -276,7 +280,7 @@ pub struct Entity {
 }
 
 /// Result of resolving one id against stored entities for a specific user.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Resolved {
     /// Entity has at least one playable source for this user.
     Present(Entity),
@@ -307,7 +311,7 @@ impl Resolved {
 }
 
 /// One change emitted by the per-user `entities` sync domain.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum EntityChange {
     /// Entity snapshot or membership created/updated.
     Upsert {
@@ -336,7 +340,7 @@ pub enum EntityChange {
 }
 
 /// One keyset-paginated page from the per-user `entities` sync domain.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct EntitySyncPage {
     /// Highest committed global entity/snapshot counter visible in this snapshot.
     pub latest_seq: u64,

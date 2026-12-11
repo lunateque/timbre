@@ -2,6 +2,7 @@
 //! responses into validated kernel types.
 
 use crate::failures::{PluginFailure, ProtocolViolation};
+use crate::ops_meta::{ExtractedMeta, extract};
 use crate::protocol::WireDelivery;
 use serde::Deserialize;
 use timbre_kernel::entity::{
@@ -82,6 +83,8 @@ pub(crate) struct WireCollectionPageResp {
 pub(crate) struct WireArtistCredit {
     id: String,
     name: String,
+    #[serde(default)]
+    role: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -126,6 +129,8 @@ pub(crate) struct WireItem {
     delivery: WireDelivery,
     #[serde(default)]
     scope: Option<String>,
+    #[serde(flatten)]
+    rest: serde_json::Map<String, serde_json::Value>,
 }
 
 const fn default_delivery() -> WireDelivery {
@@ -190,12 +195,16 @@ pub(crate) fn parse_item(provider: &ProviderId, raw: WireItem) -> Fallible<Provi
         .map(|a| ArtistCreditRef {
             id: a.id,
             name: a.name,
+            role: a.role.filter(|r| !r.trim().is_empty()),
         })
         .collect();
+    // Only an explicit `public` may be shared; anything else may carry a
+    // private playlist or personal availability.
     let scope = match raw.scope.as_deref() {
-        Some("account") => SnapshotScope::Account,
-        _ => SnapshotScope::Public,
+        Some("public") => SnapshotScope::Public,
+        _ => SnapshotScope::Account,
     };
+    let ExtractedMeta { meta, unknown } = extract(raw.rest);
     let snapshot = EntitySnapshot {
         title: raw.title,
         artists,
@@ -211,6 +220,7 @@ pub(crate) fn parse_item(provider: &ProviderId, raw: WireItem) -> Fallible<Provi
         region: raw.region,
         playable_formats: raw.playable_formats,
         provider_liked: raw.provider_liked,
+        meta,
         rev: 0,
     };
     Ok(ProviderItem {
@@ -221,6 +231,7 @@ pub(crate) fn parse_item(provider: &ProviderId, raw: WireItem) -> Fallible<Provi
         art_key: raw.art_key.filter(|k| !k.is_empty()),
         art_url: raw.art_url.filter(|u| !u.is_empty()).map(Secret::new),
         art_url_expires_at_ms: raw.art_url_expires_at_ms,
+        unknown_fields: unknown,
     })
 }
 

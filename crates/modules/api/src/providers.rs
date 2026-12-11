@@ -1,5 +1,6 @@
 //! External music provider endpoints (`/api/v1/providers/...`).
 
+use crate::providers_discovery::{kind_param, remote_ref};
 use crate::support::{ApiError, actor, cursor_for_offset, path_param};
 use std::sync::Arc;
 use timbre_edge_api::envelope::{
@@ -11,12 +12,27 @@ use timbre_edge_api::model_providers::{
     link_start_wire, provider_item_wire, provider_status_wire,
 };
 use timbre_edge_api::params;
-use timbre_kernel::entity::{EntityKind, EntityRef, ProviderId};
+use timbre_kernel::entity::{EntityKind, ProviderId};
 use timbre_kernel::http::{Request, Response};
-use timbre_kernel::providers::Providers;
+use timbre_kernel::providers::{CollectionKind, Providers, SearchQuery};
 use timbre_kernel::{BoxFuture, Ctx, Fallible, PageRequest};
 
 const DEFAULT_PROVIDER_PAGE: usize = 50;
+
+/// `?kind=track,album` as a list; absent means every kind.
+fn search_kinds(req: &Request) -> Result<Vec<EntityKind>, ApiError> {
+    let Some(raw) = params::bounded_str(req, "kind")? else {
+        return Ok(Vec::new());
+    };
+    raw.split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            EntityKind::from_label(part)
+                .ok_or_else(|| ApiError::invalid_param("Unknown entity kind."))
+        })
+        .collect()
+}
 
 fn require_providers(ctx: &Ctx) -> Result<Arc<dyn Providers>, ApiError> {
     ctx.ports()
@@ -154,6 +170,10 @@ pub(crate) fn search(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
             }
             Err(err) => return Ok(ApiError::from(err).into_response(&ctx)),
         };
+        let kinds = match search_kinds(&req) {
+            Ok(k) => k,
+            Err(err) => return Ok(err.into_response(&ctx)),
+        };
         let (offset, limit) = match params::page_params(&req, DEFAULT_PROVIDER_PAGE) {
             Ok(p) => p,
             Err(err) => return Ok(ApiError::from(err).into_response(&ctx)),
@@ -162,6 +182,7 @@ pub(crate) fn search(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
             Ok(p) => p,
             Err(err) => return Ok(err.into_response(&ctx)),
         };
+        let query = SearchQuery { text: query, kinds };
         match providers
             .search(&ctx, &user, &provider, query, limit, offset)
             .await
@@ -207,13 +228,25 @@ pub(crate) fn collections(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response
             Ok(p) => p,
             Err(err) => return Ok(err.into_response(&ctx)),
         };
+        let kind = match params::bounded_str(&req, "kind") {
+            Ok(None) => CollectionKind::Playlists,
+            Ok(Some(raw)) => match CollectionKind::parse(raw) {
+                Some(kind) => kind,
+                None => {
+                    return Ok(
+                        ApiError::invalid_param("Unknown collection kind.").into_response(&ctx)
+                    );
+                }
+            },
+            Err(err) => return Ok(ApiError::from(err).into_response(&ctx)),
+        };
         let cursor = cursor_for_offset(offset);
         let page_req = PageRequest {
             limit,
             cursor: cursor.as_ref(),
         };
         match providers
-            .collections(&ctx, &user, &provider, page_req)
+            .collections(&ctx, &user, &provider, kind, page_req)
             .await
         {
             Ok(page) => Ok(render_page(page, offset, limit)),
@@ -237,22 +270,17 @@ pub(crate) fn collection_items(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Res
             Ok(id) => id,
             Err(err) => return Ok(err.into_response(&ctx)),
         };
-        let collection = if raw_id.contains('~') {
-            match EntityRef::parse_wire(EntityKind::Playlist, raw_id) {
-                Ok(parsed) if parsed.source.provider() == Some(&provider) => parsed,
-                _ => {
-                    return Ok(ApiError::invalid_param("Invalid collection identifier.")
-                        .into_response(&ctx));
-                }
+        let collection = match kind_param(&req, EntityKind::Playlist).and_then(|kind| {
+            if matches!(kind, EntityKind::Playlist | EntityKind::Album) {
+                remote_ref(&provider, raw_id, kind)
+            } else {
+                Err(ApiError::invalid_param(
+                    "Collections are playlists or albums.",
+                ))
             }
-        } else {
-            match EntityRef::remote(provider, EntityKind::Playlist, raw_id) {
-                Ok(parsed) => parsed,
-                Err(_) => {
-                    return Ok(ApiError::invalid_param("Invalid collection identifier.")
-                        .into_response(&ctx));
-                }
-            }
+        }) {
+            Ok(r) => r,
+            Err(err) => return Ok(err.into_response(&ctx)),
         };
         let (offset, limit) = match params::page_params(&req, DEFAULT_PROVIDER_PAGE) {
             Ok(p) => p,

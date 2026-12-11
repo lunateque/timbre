@@ -85,7 +85,10 @@ pub(crate) fn decision(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> 
         if EntityRef::parse_wire(EntityKind::Track, &id).is_ok_and(|r| !r.is_local()) {
             return match media.decide(&ctx, &id, ClientCapabilities::default()).await {
                 Ok(verdict) => {
-                    let source = profile::remote_media_source(&verdict);
+                    let mut source = profile::remote_media_source(&verdict);
+                    if let Some(snapshot) = profile::remote_snapshot(&ctx, &id).await {
+                        profile::enrich_remote_source(&mut source, &snapshot);
+                    }
                     Ok(json_ok(&stream_decision_wire(&source, &verdict)))
                 }
                 Err(failure) => Ok(from_failure(&ctx, &*failure)),

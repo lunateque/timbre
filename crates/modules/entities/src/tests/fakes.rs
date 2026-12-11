@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use timbre_edge_sqlite::SharedDatabase;
 use timbre_kernel::entity::{
-    AccountView, Delivery, EntityKind, EntityRef, EntitySnapshot, ProviderAccountState, ProviderId,
-    SnapshotScope,
+    AccountView, ArtistCreditRef, AudioFormat, Delivery, EntityKind, EntityMeta, EntityRef,
+    EntitySnapshot, Loudness, PreviewInfo, ProviderAccountState, ProviderId, SnapshotScope,
 };
 use timbre_kernel::identity::UserName;
 use timbre_kernel::page::{Page, PageRequest};
@@ -16,8 +16,9 @@ use timbre_kernel::playlists::{
     CreatePlaylist, PlaylistDetail, PlaylistSummary, PlaylistSyncPage, Playlists, UpdatePlaylist,
 };
 use timbre_kernel::providers::{
-    ClientDrmSession, FormatPref, LinkCompletion, LinkStart, Opened, ProviderHealth, ProviderItem,
-    ProviderSearchPage, ProviderStatus, Providers, StreamHead,
+    ClientDrmSession, CollectionKind, FormatPref, LinkCompletion, LinkStart, Opened,
+    ProviderHealth, ProviderItem, ProviderSearchPage, ProviderStatus, Providers, SearchQuery,
+    StreamHead,
 };
 use timbre_kernel::testing::Shared;
 use timbre_kernel::{
@@ -90,6 +91,32 @@ impl StubProviders {
     }
 }
 
+pub(super) fn sample_meta() -> EntityMeta {
+    EntityMeta {
+        release_date: Some("2024-05-01".to_owned()),
+        genres: vec!["Rock".to_owned()],
+        bpm: Some(128),
+        loudness: Loudness {
+            replay_gain_db: Some(-6.5),
+            peak: None,
+            lufs: Some(-9.0),
+        },
+        preview: Some(PreviewInfo {
+            is_preview: true,
+            full_duration_ms: Some(200_000),
+        }),
+        formats: vec![AudioFormat {
+            codec: "flac".to_owned(),
+            bitrate_kbps: None,
+            sample_rate_hz: Some(96_000),
+            bit_depth: Some(24),
+            lossless: Some(true),
+        }],
+        ext: Some(r#"{"vendor":1}"#.to_owned()),
+        ..EntityMeta::default()
+    }
+}
+
 fn mk_item(provider: &ProviderId, native: &str, title: &str, delivery: Delivery) -> ProviderItem {
     ProviderItem {
         entity_ref: EntityRef::remote(provider.clone(), EntityKind::Track, native).expect("ref"),
@@ -97,6 +124,12 @@ fn mk_item(provider: &ProviderId, native: &str, title: &str, delivery: Delivery)
             title: title.to_owned(),
             duration_ms: Some(180_000),
             art_id: Some("pa~0123456789abcdef0123456789abcdef".to_owned()),
+            artists: vec![ArtistCreditRef {
+                id: "sc~a1".to_owned(),
+                name: "Guest".to_owned(),
+                role: Some("featured".to_owned()),
+            }],
+            meta: sample_meta(),
             ..EntitySnapshot::default()
         },
         delivery,
@@ -104,6 +137,7 @@ fn mk_item(provider: &ProviderId, native: &str, title: &str, delivery: Delivery)
         art_key: Some(format!("art_{native}")),
         art_url: None,
         art_url_expires_at_ms: None,
+        unknown_fields: Vec::new(),
     }
 }
 
@@ -137,7 +171,7 @@ impl Providers for StubProviders {
         _: &Ctx,
         _: &UserName,
         _: &ProviderId,
-        _: String,
+        _: SearchQuery,
         _: usize,
         _: usize,
     ) -> BoxFuture<Fallible<ProviderSearchPage>> {
@@ -162,6 +196,7 @@ impl Providers for StubProviders {
         _: &Ctx,
         _: &UserName,
         _: &ProviderId,
+        _: CollectionKind,
         _: PageRequest<'_>,
     ) -> BoxFuture<Fallible<Page<ProviderItem>>> {
         Box::pin(async { unreachable!() })

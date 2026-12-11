@@ -12,8 +12,12 @@ pub mod frame;
 pub mod fuzzing;
 pub mod log_events;
 pub mod ops;
+mod ops_discovery;
 mod ops_locate;
+mod ops_meta;
 mod ops_parse;
+#[cfg(test)]
+mod ops_parse_tests;
 pub mod protocol;
 pub mod rpc;
 pub mod stderr;

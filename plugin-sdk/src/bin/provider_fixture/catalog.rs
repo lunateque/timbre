@@ -42,7 +42,12 @@ fn track_item(native: &str, title: &str, dur_ms: u64, num: u32, delivery: &str) 
 }
 
 pub(crate) fn lookup_item(raw: &str) -> Option<Value> {
-    match strip_prefix(raw) {
+    let native = strip_prefix(raw);
+    base_item(native).map(|item| crate::discovery::enrich(native, item))
+}
+
+fn base_item(native: &str) -> Option<Value> {
+    match native {
         "t1" => Some(track_item("t1", "Fixture Track One", 180_000, 1, "bytes")),
         "t2" => Some(track_item("t2", "Fixture Timed Track", 210_000, 2, "timed")),
         "drm1" => Some(track_item(

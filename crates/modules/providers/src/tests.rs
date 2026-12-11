@@ -15,7 +15,9 @@ use timbre_kernel::entity::{ArtId, Delivery, EntityKind, EntityRef, ProviderId};
 use timbre_kernel::http::Chunks;
 use timbre_kernel::identity::UserName;
 use timbre_kernel::media::ByteSpan;
-use timbre_kernel::providers::{LinkCompletion, LinkStart, Opened, Providers, StreamHead};
+use timbre_kernel::providers::{
+    LinkCompletion, LinkStart, Opened, Providers, SearchQuery, StreamHead,
+};
 use timbre_kernel::signals::ProviderUnlinked;
 use timbre_kernel::testing::Shared;
 use timbre_kernel::{
@@ -343,7 +345,7 @@ fn real_fixture_link_search_head_stream_and_unlink_signal() {
         assert_eq!(view0.providers.len(), 1);
         assert!(!view0.providers[0].linked);
         let unauthed = providers
-            .search(&ctx, &alice, &fixture, "hello".to_owned(), 10, 0)
+            .search(&ctx, &alice, &fixture, SearchQuery::any_kind("demo"), 10, 0)
             .await
             .expect_err("requires link");
         assert_eq!(unauthed.status(), 401);
@@ -371,7 +373,7 @@ fn real_fixture_link_search_head_stream_and_unlink_signal() {
         assert!(providers.account_view(&alice).providers[0].linked);
 
         let page = providers
-            .search(&ctx, &alice, &fixture, "demo".to_owned(), 10, 0)
+            .search(&ctx, &alice, &fixture, SearchQuery::any_kind("demo"), 10, 0)
             .await
             .expect("search");
         assert_eq!(page.items.items.len(), 4);

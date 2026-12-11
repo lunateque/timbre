@@ -26,6 +26,13 @@ protocol over pure standard-library threads: a two-queue priority writer
 `stdin` EOF, and a credit-aware `DataWriter` driven by `Window` and `Cancel`
 frames.
 
+`lyrics::parse_lrc` turns LRC text into the `lines` of a `lyrics` response.
+`provider-fixture` answers every optional operation (`lyrics`, `album`,
+`artist`, `related`, `station`, `library.write`, typed `collections`) and
+sends the extended item metadata; `TIMBRE_FIXTURE_LEGACY` limits it to the
+original six capabilities and `TIMBRE_FIXTURE_ACCOUNT_OPTIONAL` sets
+`account_optional` in its `HELLO`.
+
 ## Ports
 
 None. Plugins are external child processes communicating solely over the

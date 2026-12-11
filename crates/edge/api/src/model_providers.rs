@@ -1,5 +1,6 @@
 //! `/api/v1/providers` wire request/response DTOs and kernel conversions.
 
+use crate::model_meta::{ItemMetaWire, item_meta_wire};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use timbre_kernel::Secret;
@@ -17,6 +18,10 @@ pub struct ProvidersListWire {
 
 /// Status of one configured external provider.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent JSON flags of the public wire shape"
+)]
 pub struct ProviderStatusWire {
     /// Lowercase provider identifier (for example `"sc"`, `"sp"`, `"fixture"`).
     pub id: String,
@@ -32,6 +37,10 @@ pub struct ProviderStatusWire {
     pub supports_search: bool,
     /// Whether remote playlist/collection browsing is supported.
     pub supports_collections: bool,
+    /// Every operation the plugin advertises.
+    pub capabilities: Vec<&'static str>,
+    /// Browsing and playback work without linking an account.
+    pub account_optional: bool,
     /// Current supervisor health (`"ready"`, `"starting"`, `"degraded"`, `"failed"`).
     pub health: &'static str,
     /// Whether the calling user has a linked account in the vault.
@@ -120,10 +129,13 @@ pub struct ProviderArtistWire {
     pub id: String,
     /// Display name.
     pub name: String,
+    /// Credit role (`main`, `featured`, `remixer`, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
 }
 
 /// Wire representation of one ephemeral remote [`ProviderItem`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ProviderItemWire {
     /// Wire entity reference (`<provider>~<native>`).
     pub id: String,
@@ -165,10 +177,19 @@ pub struct ProviderItemWire {
     /// Playable format hints when reported.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub playable_formats: Vec<String>,
+    /// Upstream liked state for this account.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_liked: Option<bool>,
+    /// Account storefront / region.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// Extended metadata keys.
+    #[serde(flatten)]
+    pub meta: ItemMetaWire,
 }
 
 /// Response for `GET /api/v1/providers/{provider}/search`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ProviderSearchWire {
     /// Matching ephemeral items.
     pub items: Vec<ProviderItemWire>,
@@ -208,6 +229,13 @@ pub fn provider_status_wire(status: ProviderStatus) -> ProviderStatusWire {
             .collect(),
         supports_search: status.descriptor.supports_search,
         supports_collections: status.descriptor.supports_collections,
+        capabilities: status
+            .descriptor
+            .capabilities
+            .iter()
+            .map(|c| c.as_str())
+            .collect(),
+        account_optional: status.descriptor.account_optional,
         health: status.health.as_str(),
         account_linked: status.account_linked,
         account_display: status.account_display,
@@ -243,7 +271,7 @@ pub fn provider_item_wire(item: ProviderItem) -> ProviderItemWire {
         artists: s
             .artists
             .into_iter()
-            .map(|ArtistCreditRef { id, name }| ProviderArtistWire { id, name })
+            .map(|ArtistCreditRef { id, name, role }| ProviderArtistWire { id, name, role })
             .collect(),
         album_ref: s.album_ref,
         album_name: s.album_name,
@@ -256,5 +284,8 @@ pub fn provider_item_wire(item: ProviderItem) -> ProviderItemWire {
         year: s.year,
         delivery: item.delivery.as_str(),
         playable_formats: s.playable_formats,
+        provider_liked: s.provider_liked,
+        region: s.region,
+        meta: item_meta_wire(s.meta),
     }
 }

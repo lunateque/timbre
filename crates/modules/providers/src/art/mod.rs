@@ -15,7 +15,8 @@ use store::{ArtMapping, ArtMappings, now_ms_u64};
 use timbre_edge_fetch::{FetchPolicy, FetchRequest, Fetcher};
 use timbre_edge_image::{Limits, content_hash, remote_art_hash, thumbnail};
 use timbre_kernel::artwork::{Image, ImageBody};
-use timbre_kernel::entity::{ArtHash, ArtId, ProviderId};
+use timbre_kernel::entity::{ArtHash, ArtId, ProviderId, SnapshotScope};
+use timbre_kernel::identity::UserName;
 use timbre_kernel::providers::ProviderItem;
 use timbre_kernel::{BoxFuture, Ctx, Fallible, log};
 
@@ -43,6 +44,23 @@ struct CachedOriginal {
     etag: String,
 }
 
+/// Hash of an artwork reference. Account-scoped art (private playlist covers,
+/// personal mixes) is salted with the user so its `pa~` id, mapping row and
+/// disk cache entry are reachable only from that user's own responses.
+pub(crate) fn scoped_art_hash(
+    provider: &ProviderId,
+    user: &UserName,
+    scope: SnapshotScope,
+    art_key: &str,
+) -> ArtHash {
+    match scope {
+        SnapshotScope::Public => remote_art_hash(provider, art_key),
+        SnapshotScope::Account => {
+            remote_art_hash(provider, &format!("{}\u{1f}{art_key}", user.as_str()))
+        }
+    }
+}
+
 /// Coordinator for remote artwork hashing, lookup, download, resize, and cache.
 #[derive(Default)]
 pub(crate) struct RemoteArt {
@@ -54,11 +72,16 @@ impl RemoteArt {
     /// Compute the deterministic `pa~<32-hex>` wire id for an item, populate
     /// `item.snapshot.art_id`, and insert into the in-memory ephemeral LRU
     /// without touching SQLite.
-    pub(crate) fn stamp_ephemeral(&self, provider: &ProviderId, item: &mut ProviderItem) {
+    pub(crate) fn stamp_ephemeral(
+        &self,
+        provider: &ProviderId,
+        user: &UserName,
+        item: &mut ProviderItem,
+    ) {
         let Some(art_key) = item.art_key.clone() else {
             return;
         };
-        let hash = remote_art_hash(provider, &art_key);
+        let hash = scoped_art_hash(provider, user, item.scope, &art_key);
         item.snapshot.art_id = Some(ArtId::Remote(hash.clone()).encode());
         self.mappings.put_ephemeral(
             hash,
@@ -299,5 +322,26 @@ fn build_fetch_policy(core: &ProvidersCore, ctx: &Ctx, provider: &ProviderId) ->
         timeout: ART_FETCH_TIMEOUT,
         idle_timeout: ART_FETCH_TIMEOUT,
         ..FetchPolicy::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn account_art_hash_is_per_user_and_public_art_is_shared() {
+        let p = ProviderId::parse("demo").expect("provider");
+        let alice = UserName::parse_canonical("alice").expect("alice");
+        let bob = UserName::parse_canonical("bob").expect("bob");
+        let hash = |user: &UserName, scope| scoped_art_hash(&p, user, scope, "cover1");
+        assert_ne!(
+            hash(&alice, SnapshotScope::Account),
+            hash(&bob, SnapshotScope::Account)
+        );
+        assert_eq!(
+            hash(&alice, SnapshotScope::Public),
+            hash(&bob, SnapshotScope::Public)
+        );
     }
 }

@@ -33,3 +33,5 @@ pub const USER_PURGED: LogEvent = LogEvent::new("providers.user_purged");
 pub const HOST_OUTSIDE_ALLOWLIST: LogEvent = LogEvent::new("providers.host_outside_allowlist");
 /// Cached remote stream locator was re-resolved after an upstream expiry status.
 pub const LOCATOR_REFRESHED: LogEvent = LogEvent::new("providers.locator_refreshed");
+/// A plugin item carried keys outside the protocol; they were kept in `ext`.
+pub const ITEM_EXTRA_FIELDS: LogEvent = LogEvent::new("providers.item_extra_fields");

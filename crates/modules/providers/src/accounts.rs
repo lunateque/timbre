@@ -4,10 +4,14 @@
 //! commit or unlink so [`Providers::account_view`](timbre_kernel::providers::Providers::account_view)
 //! never touches SQLite or acquires a database lock.
 
+use crate::failures::ProvidersFailure;
+use crate::service::ProvidersCore;
 use std::collections::HashMap;
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
+use timbre_edge_plugin::PluginAccount;
 use timbre_kernel::entity::ProviderId;
 use timbre_kernel::identity::UserName;
+use timbre_kernel::{Ctx, Fallible};
 
 /// Non-secret summary of one user's linked provider account.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,5 +75,44 @@ impl AccountIndex {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&(user.clone(), provider.clone()))
             .cloned()
+    }
+}
+
+impl ProvidersCore {
+    /// Decrypt `(user, provider)`'s optional credential on the blocking pool.
+    pub(crate) async fn load_account_for(
+        self: &Arc<Self>,
+        ctx: &Ctx,
+        user: &UserName,
+        provider: &ProviderId,
+    ) -> Fallible<Option<PluginAccount>> {
+        let key_path = self.settings()?.key_file.clone();
+        let core = Arc::clone(self);
+        let user_c = user.clone();
+        let prov_c = provider.clone();
+        let work_ctx = ctx.clone();
+        ctx.blocking(move || {
+            core.vault
+                .load_credential(&work_ctx, &key_path, &user_c, &prov_c)
+        })
+        .await?
+    }
+
+    /// Load `(user, provider)`'s credential and fail with `401 providers.relink_required`
+    /// when the provider requires a linked account and the user has none.
+    pub(crate) async fn require_account_if_needed(
+        self: &Arc<Self>,
+        ctx: &Ctx,
+        user: &UserName,
+        provider: &ProviderId,
+    ) -> Fallible<Option<PluginAccount>> {
+        let Some(requires_account) = self.supervisor.requires_account(provider) else {
+            return Err(ProvidersFailure::UnknownProvider(provider.as_str().to_owned()).boxed());
+        };
+        let account = self.load_account_for(ctx, user, provider).await?;
+        if requires_account && account.is_none() {
+            return Err(ProvidersFailure::RelinkRequired(provider.as_str().to_owned()).boxed());
+        }
+        Ok(account)
     }
 }

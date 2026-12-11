@@ -232,6 +232,7 @@ mod tests {
             art_key: None,
             art_url: None,
             art_url_expires_at_ms: None,
+            unknown_fields: Vec::new(),
         }
     }
 

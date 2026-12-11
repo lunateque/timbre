@@ -52,7 +52,7 @@ fn collect_changes(
         .prepare_cached(
             "SELECT canonical_id, kind, seq, rev, title, artists_json, album_ref, album_name,
                     duration_ms, isrc, art_id, explicit, track_number, disc_number, year,
-                    region, playable_formats_json, provider_liked, unavailable_code
+                    region, playable_formats_json, provider_liked, unavailable_code, meta_json
              FROM entities_item
              WHERE user = ?1 AND seq > ?2 AND seq <= ?3
              ORDER BY seq ASC, canonical_id ASC

@@ -1,87 +1,15 @@
 //! End-to-end integration tests driving the `provider-fixture` binary over OS pipes.
 
+mod common;
+
+use common::FixtureHarness;
 use serde_json::{Value, json};
 use std::io::Read;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 use timbre_provider_sdk::{
     AccountContext, AuthKind, Capability, CredentialsUpdatedPayload, Delivery, FLAG_END, Frame,
-    FrameType, HostHello, MAX_DATA_FRAME, PROTOCOL_VERSION, PluginError, PluginHello, Request,
-    read_frame, write_frame,
+    FrameType, MAX_DATA_FRAME, PluginError, write_frame,
 };
-
-struct FixtureHarness {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: ChildStdout,
-    hello: PluginHello,
-}
-
-impl FixtureHarness {
-    fn spawn(initial_window: u32) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_provider-fixture"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn provider-fixture");
-
-        let mut stdin = child.stdin.take().expect("child stdin");
-        let mut stdout = child.stdout.take().expect("child stdout");
-
-        let host_hello = HostHello {
-            protocol: PROTOCOL_VERSION,
-            max_data_frame: MAX_DATA_FRAME,
-            initial_window,
-        };
-        let hello_bytes = serde_json::to_vec(&host_hello).unwrap();
-        write_frame(&mut stdin, &Frame::hello(&hello_bytes).unwrap()).unwrap();
-
-        let plugin_frame = read_frame(&mut stdout).unwrap().expect("plugin HELLO");
-        assert_eq!(plugin_frame.header.frame_type, FrameType::Hello);
-        assert_eq!(plugin_frame.header.stream_id, 0);
-        assert_eq!(plugin_frame.header.flags, 0);
-        let json_slice = plugin_frame.strip_hello_magic().unwrap();
-        let hello: PluginHello = serde_json::from_slice(json_slice).unwrap();
-
-        Self {
-            child,
-            stdin,
-            stdout,
-            hello,
-        }
-    }
-
-    fn send_req(
-        &mut self,
-        stream_id: u32,
-        op: &str,
-        params: Value,
-        account: Option<AccountContext>,
-    ) {
-        let req = Request {
-            op: op.to_owned(),
-            deadline_ms: 10_000,
-            account,
-            params,
-        };
-        let bytes = serde_json::to_vec(&req).unwrap();
-        write_frame(&mut self.stdin, &Frame::req(stream_id, bytes).unwrap()).unwrap();
-    }
-
-    fn recv_frame(&mut self) -> Option<Frame> {
-        read_frame(&mut self.stdout).unwrap()
-    }
-
-    fn call_json(&mut self, stream_id: u32, op: &str, params: Value) -> Value {
-        self.send_req(stream_id, op, params, None);
-        let frame = self.recv_frame().expect("response frame");
-        assert_eq!(frame.header.frame_type, FrameType::Resp);
-        assert_eq!(frame.header.stream_id, stream_id);
-        assert_eq!(frame.header.flags, FLAG_END);
-        serde_json::from_slice(&frame.payload).unwrap()
-    }
-}
 
 fn expected_pattern(pos: u64) -> u8 {
     let mixed = (pos ^ (pos >> 8) ^ (pos >> 16))
@@ -109,7 +37,14 @@ fn stdout_redirection_and_core_ops() {
             Capability::Collections,
             Capability::Locate,
             Capability::Read,
-            Capability::Timed
+            Capability::Timed,
+            Capability::Lyrics,
+            Capability::Album,
+            Capability::Artist,
+            Capability::Related,
+            Capability::Station,
+            Capability::LibraryWrite,
+            Capability::TypedCollections,
         ]
     );
 

@@ -53,6 +53,7 @@ fn mock_hello() -> PluginHello {
             PluginCapability::Timed,
         ],
         fetch_hosts: vec!["cdn.fixture.invalid".to_owned()],
+        account_optional: false,
     }
 }
 

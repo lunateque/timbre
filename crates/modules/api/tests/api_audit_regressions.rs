@@ -182,3 +182,23 @@ fn artwork_enforces_rfc9110_wildcard_inm_and_playlist_multi_track_cover_lookup()
     assert_eq!(track["container"], "flac");
     assert_eq!(track["codec"], "flac");
 }
+
+#[test]
+fn head_stream_errors_carry_the_failure_code_as_a_header() {
+    let h = Harness::new(Features::default(), "");
+    let alice = [("x-timbre-key", "alice_key")];
+    let (st, body) = h.json(Method::Get, "/api/v1/stream/missing", &[], &alice, &[]);
+    assert!(st >= 400, "unknown track must fail, got {st}");
+    let code = body["error"]["code"].as_str().expect("error code");
+
+    let head = h.send(
+        Method::Head,
+        "/api/v1/stream/missing",
+        &[],
+        &alice,
+        &[],
+        false,
+    );
+    assert_eq!(head.status, st);
+    assert_eq!(head.header("x-timbre-error-code"), Some(code.as_bytes()));
+}

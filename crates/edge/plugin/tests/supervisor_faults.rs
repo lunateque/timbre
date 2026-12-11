@@ -40,6 +40,7 @@ fn mock_hello() -> PluginHello {
         deliveries: vec![WireDelivery::Bytes],
         capabilities: vec![PluginCapability::Search, PluginCapability::Read],
         fetch_hosts: vec![],
+        account_optional: false,
     }
 }
 

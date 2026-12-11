@@ -19,6 +19,8 @@ pub(crate) const TWO_STRIKE_WINDOW_MS: i64 = 86_400_000;
 pub(crate) struct StoredArtist {
     pub(crate) id: String,
     pub(crate) name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) role: Option<String>,
 }
 
 /// Raw SQLite columns read from `entities_item`.
@@ -42,6 +44,7 @@ pub(crate) struct RawItemRow {
     playable_formats_json: String,
     provider_liked: Option<i64>,
     unavailable_code: Option<i64>,
+    meta_json: Option<String>,
 }
 
 pub(crate) fn map_item_row(r: &Row<'_>) -> timbre_edge_sqlite::rusqlite::Result<RawItemRow> {
@@ -65,6 +68,7 @@ pub(crate) fn map_item_row(r: &Row<'_>) -> timbre_edge_sqlite::rusqlite::Result<
         playable_formats_json: r.get(16)?,
         provider_liked: r.get(17)?,
         unavailable_code: r.get(18)?,
+        meta_json: r.get(19)?,
     })
 }
 
@@ -81,6 +85,7 @@ pub(crate) fn hydrate(raw: RawItemRow, sources: Vec<SourceLinkInfo>) -> Fallible
             .map(|a| ArtistCreditRef {
                 id: a.id,
                 name: a.name,
+                role: a.role,
             })
             .collect(),
         album_ref: raw.album_ref,
@@ -95,6 +100,7 @@ pub(crate) fn hydrate(raw: RawItemRow, sources: Vec<SourceLinkInfo>) -> Fallible
         region: raw.region,
         playable_formats,
         provider_liked: raw.provider_liked.map(|v| v != 0),
+        meta: super::meta::decode(raw.meta_json.as_deref())?,
         rev: u64::try_from(raw.rev).unwrap_or(1),
     };
     Ok(StoredEntity {

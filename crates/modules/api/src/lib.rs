@@ -13,6 +13,7 @@ pub mod log_events;
 mod playlists;
 mod profile;
 mod providers;
+mod providers_discovery;
 mod stream;
 mod support;
 mod sync;
@@ -196,6 +197,46 @@ const AUTHED_ROUTES: &[(Method, &str, RouteHandler)] = &[
         Method::Get,
         "/api/v1/providers/{provider}/collections/{id}/items",
         providers::collection_items,
+    ),
+    (
+        Method::Get,
+        "/api/v1/providers/{provider}/albums/{id}",
+        providers_discovery::album,
+    ),
+    (
+        Method::Get,
+        "/api/v1/providers/{provider}/artists/{id}",
+        providers_discovery::artist,
+    ),
+    (
+        Method::Get,
+        "/api/v1/providers/{provider}/related/{id}",
+        providers_discovery::related,
+    ),
+    (
+        Method::Post,
+        "/api/v1/providers/{provider}/station",
+        providers_discovery::station,
+    ),
+    (
+        Method::Put,
+        "/api/v1/providers/{provider}/likes/{id}",
+        providers_discovery::like_put,
+    ),
+    (
+        Method::Delete,
+        "/api/v1/providers/{provider}/likes/{id}",
+        providers_discovery::like_delete,
+    ),
+    (
+        Method::Post,
+        "/api/v1/providers/{provider}/playlists/{id}/tracks",
+        providers_discovery::playlist_add,
+    ),
+    (
+        Method::Delete,
+        "/api/v1/providers/{provider}/playlists/{id}/tracks",
+        providers_discovery::playlist_remove,
     ),
 ];
 

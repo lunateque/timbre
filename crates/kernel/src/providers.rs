@@ -14,6 +14,9 @@ use crate::{BoxFuture, Ctx, Fallible, Port, Secret};
 use std::pin::Pin;
 use std::time::Duration;
 
+mod discovery;
+pub use discovery::*;
+
 /// Metadata describing a random-access [`ByteSource`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceMeta {
@@ -172,25 +175,6 @@ impl ProviderHealth {
     }
 }
 
-/// Static capabilities declared by a provider during its `HELLO` handshake.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProviderDescriptor {
-    /// Validated lowercase provider id.
-    pub id: ProviderId,
-    /// Human-readable display name.
-    pub display_name: String,
-    /// Plugin binary version string.
-    pub version: String,
-    /// Account linking mechanism.
-    pub auth_kind: ProviderAuthKind,
-    /// Delivery classes this provider can produce.
-    pub deliveries: Vec<Delivery>,
-    /// Whether `search` is supported.
-    pub supports_search: bool,
-    /// Whether user collection/playlist browsing is supported.
-    pub supports_collections: bool,
-}
-
 /// Live status of one registered provider for a requesting user.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderStatus {
@@ -260,6 +244,8 @@ pub struct ProviderItem {
     pub art_url: Option<Secret<String>>,
     /// Optional upstream artwork URL expiration in Unix milliseconds.
     pub art_url_expires_at_ms: Option<u64>,
+    /// Item keys outside the protocol, kept in `snapshot.meta.ext`.
+    pub unknown_fields: Vec<String>,
 }
 
 /// Paginated search results from one provider.
@@ -320,7 +306,7 @@ pub trait Providers: Port {
         ctx: &Ctx,
         user: &UserName,
         provider: &ProviderId,
-        query: String,
+        query: SearchQuery,
         limit: usize,
         offset: usize,
     ) -> BoxFuture<Fallible<ProviderSearchPage>>;
@@ -339,6 +325,7 @@ pub trait Providers: Port {
         ctx: &Ctx,
         user: &UserName,
         provider: &ProviderId,
+        kind: CollectionKind,
         page: PageRequest<'_>,
     ) -> BoxFuture<Fallible<Page<ProviderItem>>>;
 

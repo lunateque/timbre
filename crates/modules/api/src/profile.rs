@@ -7,7 +7,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 use timbre_kernel::catalog::MediaSource;
 use timbre_kernel::directory::{Directory, StreamFormat, StreamProfile};
+use timbre_kernel::entities::Entities;
+use timbre_kernel::entity::{EntityKind, EntityRef, EntitySnapshot};
 use timbre_kernel::media::{CodecProfile, PlaybackDecision};
+use timbre_kernel::providers::Providers;
 use timbre_kernel::{Ctx, log};
 
 pub(crate) async fn effective(ctx: &Ctx, asked: StreamProfile) -> StreamProfile {
@@ -97,6 +100,56 @@ pub(crate) fn remote_media_source(verdict: &PlaybackDecision) -> MediaSource {
     }
 }
 
+/// The requesting user's snapshot of remote track `id`: the provider browse
+/// cache first, then the durable entity row.
+pub(crate) async fn remote_snapshot(ctx: &Ctx, id: &str) -> Option<EntitySnapshot> {
+    let user = ctx.principal().map(|p| p.user().clone())?;
+    let entity_ref = EntityRef::parse_wire(EntityKind::Track, id).ok()?;
+    if let Some(item) = ctx
+        .ports()
+        .get::<dyn Providers>()
+        .and_then(|p| p.cached_snapshot(&user, &entity_ref))
+    {
+        return Some(item.snapshot);
+    }
+    let entities = ctx.ports().get::<dyn Entities>()?;
+    let work_ctx = ctx.clone();
+    let id = id.to_owned();
+    let resolved = ctx
+        .blocking(move || entities.resolve_stored(&work_ctx, &user, EntityKind::Track, &[&id]))
+        .await
+        .ok()?
+        .ok()?;
+    resolved
+        .into_iter()
+        .next()
+        .and_then(|r| r.entity().map(|e| e.snapshot.clone()))
+}
+
+/// Fill what a remote probe cannot know (duration, nominal quality) from the
+/// track's metadata, preferring the format that matches the probed codec.
+pub(crate) fn enrich_remote_source(source: &mut MediaSource, snapshot: &EntitySnapshot) {
+    if source.duration.is_zero()
+        && let Some(ms) = snapshot.duration_ms
+    {
+        source.duration = Duration::from_millis(ms);
+    }
+    let formats = &snapshot.meta.formats;
+    let Some(format) = formats
+        .iter()
+        .find(|f| f.codec.eq_ignore_ascii_case(&source.codec))
+        .or_else(|| formats.first())
+    else {
+        return;
+    };
+    source.bitrate_kbps = source.bitrate_kbps.or(format.bitrate_kbps);
+    source.sample_rate = source.sample_rate.or(format.sample_rate_hz);
+    source.bit_depth = source.bit_depth.or(format.bit_depth);
+    if source.codec.is_empty() {
+        source.codec.clone_from(&format.codec);
+    }
+}
+
 /// Map short client codec names (e.g. `"flac"`, `"opus"`, `"aac"`, `"alac"`,
 /// `"pcm"`) to canonical `(container, codec)` pairs stored by `library`.
 pub(crate) fn expand_codec_profiles(codecs: &[String]) -> Vec<CodecProfile> {
@@ -152,4 +205,44 @@ pub(crate) fn expand_codec_profiles(codecs: &[String]) -> Vec<CodecProfile> {
         }
     }
     profiles
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use timbre_kernel::entity::{AudioFormat, EntityMeta};
+
+    fn format(codec: &str, kbps: u32) -> AudioFormat {
+        AudioFormat {
+            codec: codec.to_owned(),
+            bitrate_kbps: Some(kbps),
+            sample_rate_hz: Some(44_100),
+            ..AudioFormat::default()
+        }
+    }
+
+    #[test]
+    fn remote_decision_reports_duration_and_quality_of_the_probed_codec() {
+        let probe = PlaybackDecision::DirectPlay {
+            container: "adts".to_owned(),
+            codec: "aac".to_owned(),
+            bitrate_kbps: None,
+            sample_rate: None,
+            channels: None,
+        };
+        let mut source = remote_media_source(&probe);
+        let snapshot = EntitySnapshot {
+            duration_ms: Some(210_000),
+            meta: EntityMeta {
+                formats: vec![format("mp3", 128), format("aac", 256)],
+                ..EntityMeta::default()
+            },
+            ..EntitySnapshot::default()
+        };
+        enrich_remote_source(&mut source, &snapshot);
+        assert_eq!(source.duration, Duration::from_secs(210));
+        assert_eq!(source.bitrate_kbps, Some(256));
+        assert_eq!(source.sample_rate, Some(44_100));
+        assert_eq!(source.codec, "aac");
+    }
 }

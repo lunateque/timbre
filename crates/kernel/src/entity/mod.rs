@@ -8,12 +8,14 @@
 
 mod art;
 mod delivery;
+mod meta;
 mod model;
 #[cfg(test)]
 mod tests;
 
 pub use art::*;
 pub use delivery::*;
+pub use meta::*;
 pub use model::*;
 
 use std::fmt;
@@ -182,6 +184,13 @@ impl EntityKind {
             Self::Artist => "artist",
             Self::Playlist => "playlist",
         }
+    }
+
+    /// Decode a lowercase wire label.
+    pub fn from_label(raw: &str) -> Option<Self> {
+        [Self::Track, Self::Album, Self::Artist, Self::Playlist]
+            .into_iter()
+            .find(|k| k.as_str() == raw)
     }
 }
 

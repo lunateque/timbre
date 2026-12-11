@@ -1,6 +1,7 @@
 //! Pure SQLite persistence helpers for `entities_*` tables.
 
 mod hydrate;
+mod meta;
 
 #[cfg(test)]
 pub(crate) use hydrate::TWO_STRIKE_WINDOW_MS;
@@ -69,7 +70,7 @@ pub(crate) fn load_one(
         .query_row(
             "SELECT canonical_id, kind, seq, rev, title, artists_json, album_ref, album_name,
                     duration_ms, isrc, art_id, explicit, track_number, disc_number, year,
-                    region, playable_formats_json, provider_liked, unavailable_code
+                    region, playable_formats_json, provider_liked, unavailable_code, meta_json
              FROM entities_item
              WHERE user = ?1 AND canonical_id = ?2",
             params![user, canonical_id],
@@ -134,14 +135,14 @@ INSERT INTO entities_item (
     retention, retain_until_ms, touched_at_ms, seq, rev,
     title, artists_json, album_ref, album_name, duration_ms,
     isrc, art_id, explicit, track_number, disc_number, year,
-    region, playable_formats_json, provider_liked,
+    region, playable_formats_json, provider_liked, meta_json,
     first_missing_at_ms, unavailable_code
 ) VALUES (
     ?1, ?2, ?3, ?4, ?5, ?6,
     ?7, ?8, ?9, ?10, 1,
     ?11, ?12, ?13, ?14, ?15,
     ?16, ?17, ?18, ?19, ?20, ?21,
-    ?22, ?23, ?24,
+    ?22, ?23, ?24, ?25,
     NULL, NULL
 )
 ON CONFLICT(user, canonical_id) DO UPDATE SET
@@ -171,6 +172,7 @@ ON CONFLICT(user, canonical_id) DO UPDATE SET
     region = excluded.region,
     playable_formats_json = excluded.playable_formats_json,
     provider_liked = excluded.provider_liked,
+    meta_json = excluded.meta_json,
     first_missing_at_ms = NULL,
     unavailable_code = NULL";
 
@@ -204,10 +206,12 @@ pub(crate) fn upsert_materialized(
         .map(|a| StoredArtist {
             id: a.id.clone(),
             name: a.name.clone(),
+            role: a.role.clone(),
         })
         .collect();
     let artists_json = json::encode(&artists)?;
     let formats_json = json::encode(&s.playable_formats)?;
+    let meta_json = meta::encode(&s.meta)?;
 
     tx.execute(
         UPSERT_ITEM_SQL,
@@ -236,6 +240,7 @@ pub(crate) fn upsert_materialized(
             &s.region,
             &formats_json,
             s.provider_liked.map(i64::from),
+            &meta_json,
         ],
     )
     .map_err(|e| sql_err(&e))?;

@@ -81,10 +81,12 @@ pub fn json_error(status: u16, code: FailureCode, message: &str) -> Response {
         br#"{"error":{"code":"api.serialization_failed","message":"Failed to encode JSON response."}}"#
             .to_vec()
     });
+    // HEAD drops the body, so the code also travels as a header.
     Response::new(status)
         .with_header("content-type", CONTENT_TYPE_JSON)
         .with_header("cache-control", b"no-store")
         .with_header("x-content-type-options", b"nosniff")
+        .with_header("x-timbre-error-code", code.as_str().as_bytes())
         .with_body(Body::Bytes(bytes))
 }
 

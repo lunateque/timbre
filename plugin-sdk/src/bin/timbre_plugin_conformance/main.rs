@@ -4,6 +4,7 @@
 
 mod args;
 mod checks;
+mod checks_discovery;
 mod checks_ops;
 mod session;
 
