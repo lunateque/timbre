@@ -10,12 +10,15 @@ pub mod failures;
 mod folders;
 mod info;
 mod lists;
+mod live;
 pub mod log_events;
 mod lyrics;
 mod media;
 mod playlists;
 mod profile;
 mod radio;
+mod remote;
+mod remote_art;
 mod search;
 mod support;
 mod system;
@@ -65,7 +68,8 @@ fn on_started(ctx: &Ctx, _: &Started) -> Fallible {
         log_events::STARTED,
         share_now_playing = cfg.share_now_playing,
         append_album_version = cfg.append_album_version,
-        max_cover_art_size = cfg.max_cover_art_size
+        max_cover_art_size = cfg.max_cover_art_size,
+        remote = cfg.remote.as_str()
     );
     Ok(())
 }

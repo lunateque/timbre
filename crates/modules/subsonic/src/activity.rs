@@ -1,6 +1,7 @@
 //! Activity OpenSubsonic endpoints: star, unstar, setRating, scrobble,
 //! play queue (ID and index-based), and bookmarks.
 
+use crate::remote;
 use crate::support::{SubsonicError, actor, blocking_payload, hydrate_track_map, hydrate_tracks};
 use std::collections::HashSet;
 use std::time::SystemTime;
@@ -41,7 +42,8 @@ fn toggle_star(ctx: Ctx, req: Request, add: bool) -> BoxFuture<Fallible<Response
                 Some(EntityRef::Track(raw)) => track_ids.push(raw),
                 Some(EntityRef::Album(raw)) => album_ids.push(raw),
                 Some(EntityRef::Artist(raw)) => artist_ids.push(raw),
-                None => return Err(SubsonicError::not_found()),
+                None => track_ids
+                    .push(remote::track_raw(ctx, wire).ok_or_else(SubsonicError::not_found)?),
             }
         }
         for wire in req.query_all("albumId").filter(|s| !s.is_empty()) {
@@ -66,6 +68,7 @@ fn toggle_star(ctx: Ctx, req: Request, add: bool) -> BoxFuture<Fallible<Response
                 continue;
             }
             if add {
+                remote::materialize_tracks(ctx, &user, &ids)?;
                 activity.star(ctx, &user, kind, &ids)?;
             } else {
                 activity.unstar(ctx, &user, kind, &ids)?;
@@ -138,7 +141,7 @@ pub(crate) fn scrobble(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> 
         let mut seen: HashSet<(&str, Option<SystemTime>)> = HashSet::new();
         let mut entries: Vec<(&str, Option<SystemTime>)> = Vec::new();
         for (idx, &wire) in raw_ids.iter().enumerate() {
-            let track = ids::parse_track(wire).ok_or_else(SubsonicError::not_found)?;
+            let track = remote::track_raw(ctx, wire).ok_or_else(SubsonicError::not_found)?;
             let at = times.get(idx).copied().flatten();
             if seen.insert((track, at)) {
                 if entries.len() >= MAX_SCROBBLE_BATCH {
@@ -203,18 +206,18 @@ pub(crate) fn save_play_queue(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Resp
             .ok_or_else(SubsonicError::unavailable)?;
         let mut tracks = Vec::new();
         for wire in req.query_all("id").filter(|s| !s.is_empty()) {
-            tracks.push(ids::parse_track(wire).ok_or_else(SubsonicError::not_found)?);
+            tracks.push(remote::track_raw(ctx, wire).ok_or_else(SubsonicError::not_found)?);
         }
         let current_index = match params::opt_str(req, "current") {
-            Some(cur_wire) => {
-                ids::parse_track(cur_wire).and_then(|raw| tracks.iter().position(|&id| id == raw))
-            }
+            Some(cur_wire) => remote::track_raw(ctx, cur_wire)
+                .and_then(|raw| tracks.iter().position(|&id| id == raw)),
             None => None,
         };
         let position_ms = params::opt_u64(req, "position")
             .map_err(|_| SubsonicError::missing("Invalid `position`."))?
             .unwrap_or(0);
         let changed_by = params::opt_str(req, "c").unwrap_or("unknown");
+        remote::materialize_tracks(ctx, &user, &tracks)?;
         activity.save_play_queue(
             ctx,
             &user,
@@ -266,7 +269,7 @@ pub(crate) fn save_play_queue_by_index(ctx: Ctx, req: Request) -> BoxFuture<Fall
             .ok_or_else(SubsonicError::unavailable)?;
         let mut tracks = Vec::new();
         for wire in req.query_all("id").filter(|s| !s.is_empty()) {
-            tracks.push(ids::parse_track(wire).ok_or_else(SubsonicError::not_found)?);
+            tracks.push(remote::track_raw(ctx, wire).ok_or_else(SubsonicError::not_found)?);
         }
         let current_index = params::opt_usize(req, "currentIndex")
             .map_err(|_| SubsonicError::missing("Invalid `currentIndex`."))?;
@@ -274,6 +277,7 @@ pub(crate) fn save_play_queue_by_index(ctx: Ctx, req: Request) -> BoxFuture<Fall
             .map_err(|_| SubsonicError::missing("Invalid `position`."))?
             .unwrap_or(0);
         let changed_by = params::opt_str(req, "c").unwrap_or("unknown");
+        remote::materialize_tracks(ctx, &user, &tracks)?;
         activity.save_play_queue(
             ctx,
             &user,
@@ -347,11 +351,12 @@ pub(crate) fn create_bookmark(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Resp
             .ok_or_else(SubsonicError::unavailable)?;
         let wire_id = params::required_str(req, "id")
             .ok_or_else(|| SubsonicError::missing("Required parameter `id` is missing."))?;
-        let track = ids::parse_track(wire_id).ok_or_else(SubsonicError::not_found)?;
+        let track = remote::track_raw(ctx, wire_id).ok_or_else(SubsonicError::not_found)?;
         let position_ms = params::opt_u64(req, "position")
             .map_err(|_| SubsonicError::missing("Invalid `position`."))?
             .ok_or_else(|| SubsonicError::missing("Required parameter `position` is missing."))?;
         let comment = params::opt_str(req, "comment");
+        remote::materialize_tracks(ctx, &user, &[track])?;
         activity.save_bookmark(
             ctx,
             &user,
@@ -374,7 +379,7 @@ pub(crate) fn delete_bookmark(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Resp
             .ok_or_else(SubsonicError::unavailable)?;
         let wire_id = params::required_str(req, "id")
             .ok_or_else(|| SubsonicError::missing("Required parameter `id` is missing."))?;
-        let track = ids::parse_track(wire_id).ok_or_else(SubsonicError::not_found)?;
+        let track = remote::track_raw(ctx, wire_id).ok_or_else(SubsonicError::not_found)?;
         activity.delete_bookmark(ctx, &user, track)?;
         Ok(Payload::Empty)
     })

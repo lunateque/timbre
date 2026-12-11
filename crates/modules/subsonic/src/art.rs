@@ -3,6 +3,7 @@
 
 use crate::failures::SubsonicFailure;
 use crate::support::{actor, from_failure, missing, settings, try_acquire_art_permit, unavailable};
+use crate::{remote, remote_art};
 use std::io::Read as _;
 use timbre_edge_byteserve::if_none_match_etag;
 use timbre_edge_subsonic::error;
@@ -29,9 +30,7 @@ const REVALIDATE_CACHE: &[u8] = b"private, max-age=300, must-revalidate";
 
 pub(crate) fn get_cover_art(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
     Box::pin(async move {
-        let Some(artwork) = ctx.ports().get::<dyn Artwork>() else {
-            return Ok(unavailable(&ctx, &req));
-        };
+        let ctx = remote::scoped(ctx);
         let Some(raw_id) = params::required_str(&req, "id").map(str::to_owned) else {
             return Ok(missing(&ctx, &req, "Required parameter `id` is missing."));
         };
@@ -62,6 +61,16 @@ pub(crate) fn get_cover_art(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Respon
             .filter(|(name, _)| name.eq_ignore_ascii_case("if-none-match"))
             .cloned()
             .collect();
+        // Remote covers need no library, so they are served before the
+        // `Artwork` port is required.
+        if let Some(art) = remote_art::parse(&raw_id).filter(|_| remote::federated(&ctx)) {
+            let outcome = remote_art::load(&ctx, &art, size, is_head, &inm_headers).await;
+            drop(permit);
+            return Ok(render_art_outcome(&ctx, &req, is_head, outcome));
+        }
+        let Some(artwork) = ctx.ports().get::<dyn Artwork>() else {
+            return Ok(unavailable(&ctx, &req));
+        };
 
         let work_ctx = ctx.clone();
         let outcome = ctx
@@ -110,7 +119,7 @@ fn load_art(
     })
 }
 
-fn read_image_body(body: ImageBody, is_head: bool) -> Result<(u64, Vec<u8>), ArtErr> {
+pub(crate) fn read_image_body(body: ImageBody, is_head: bool) -> Result<(u64, Vec<u8>), ArtErr> {
     match body {
         ImageBody::Bytes(data) => {
             let len = u64::try_from(data.len()).unwrap_or(u64::MAX);
@@ -185,7 +194,7 @@ fn render_art_outcome(
     }
 }
 
-enum ArtOutcome {
+pub(crate) enum ArtOutcome {
     NotModified {
         etag: String,
         cache: &'static [u8],
@@ -199,7 +208,7 @@ enum ArtOutcome {
     },
 }
 
-enum ArtErr {
+pub(crate) enum ArtErr {
     NotFound,
     Failure(Box<dyn timbre_kernel::Failure>),
 }

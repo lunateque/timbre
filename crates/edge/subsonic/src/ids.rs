@@ -91,3 +91,29 @@ pub fn is_art_id(wire: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
+
+/// A decoded wire track id: a catalog track or a remote provider track.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackId<'a> {
+    /// Catalog track id, from `tr-<raw>`.
+    Local(&'a str),
+    /// Remote provider track, carried unprefixed as `<provider>~<native>`.
+    Remote(&'a str),
+}
+
+/// Decode `tr-<raw>` or a valid `<provider>~<native>` track id.
+#[must_use]
+pub fn parse_track_id(wire: &str) -> Option<TrackId<'_>> {
+    if let Some(raw) = parse_track(wire) {
+        return Some(TrackId::Local(raw));
+    }
+    is_remote(wire).then_some(TrackId::Remote(wire))
+}
+
+/// Whether `wire` is a valid remote `<provider>~<native>` entity id; the
+/// reserved `pa~` artwork prefix never is.
+#[must_use]
+pub fn is_remote(wire: &str) -> bool {
+    use timbre_kernel::entity::{EntityKind, EntityRef as KernelRef};
+    KernelRef::parse_wire(EntityKind::Track, wire).is_ok_and(|parsed| !parsed.is_local())
+}

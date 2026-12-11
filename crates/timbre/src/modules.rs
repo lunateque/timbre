@@ -15,6 +15,7 @@ use timbre_kernel::{Fallible, Registry};
         feature = "folders",
         feature = "hello",
         feature = "library",
+        feature = "mirror",
         feature = "playlists",
         feature = "providers",
         feature = "radio",
@@ -47,6 +48,8 @@ pub(crate) fn registry() -> Fallible<Registry> {
     let registry = registry.module("hello", timbre_hello::register)?;
     #[cfg(feature = "library")]
     let registry = registry.module("library", timbre_library::register)?;
+    #[cfg(feature = "mirror")]
+    let registry = registry.module("mirror", timbre_mirror::register)?;
     #[cfg(feature = "playlists")]
     let registry = registry.module("playlists", timbre_playlists::register)?;
     #[cfg(feature = "providers")]

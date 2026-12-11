@@ -4,7 +4,9 @@
 
 Shared OpenSubsonic wire types, JSON serialization, credential extraction,
 denial rendering, parameter parsing, RFC 3339 UTC timestamp formatting and
-kernel-to-wire conversion helpers used by `subsonic` and `subsonic_legacy`.
+kernel-to-wire conversion helpers used by `subsonic` and `subsonic_legacy`,
+including remote provider snapshots rendered as songs under their
+`<provider>~<native>` id (`convert_remote`, `ids::parse_track_id`).
 Keeping the wire contract here lets both protocol modules stay completely
 independent under the star dependency graph while guaranteeing one consistent
 error mapping, one `subsonic.listen` permission and one `subsonic.legacy_token`

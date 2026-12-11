@@ -1,9 +1,9 @@
 //! Playlist OpenSubsonic endpoints (`getPlaylists`, `getPlaylist`,
 //! `createPlaylist`, `updatePlaylist`, `deletePlaylist`).
 
+use crate::remote;
 use crate::support::{SubsonicError, actor, blocking_payload, hydrate_tracks};
 use timbre_edge_subsonic::convert::playlist_summary_wire;
-use timbre_edge_subsonic::ids;
 use timbre_edge_subsonic::model::{Payload, PlaylistWire, PlaylistsWire};
 use timbre_edge_subsonic::params;
 use timbre_kernel::catalog::Catalog;
@@ -77,9 +77,10 @@ pub(crate) fn create_playlist(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Resp
             .ok_or_else(SubsonicError::unavailable)?;
         let mut song_ids: Vec<&str> = Vec::new();
         for wire in req.query_all("songId").filter(|s| !s.is_empty()) {
-            song_ids.push(ids::parse_track(wire).ok_or_else(SubsonicError::not_found)?);
+            song_ids.push(remote::track_raw(ctx, wire).ok_or_else(SubsonicError::not_found)?);
         }
 
+        remote::materialize_tracks(ctx, &user, &song_ids)?;
         let id = if let Some(playlist_id) = params::opt_str(req, "playlistId") {
             let name = params::opt_str(req, "name");
             let updated = playlists.update(
@@ -134,10 +135,11 @@ pub(crate) fn update_playlist(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Resp
             .map_err(|_| SubsonicError::missing("Invalid `public` boolean."))?;
         let mut add_tracks: Vec<&str> = Vec::new();
         for wire in req.query_all("songIdToAdd").filter(|s| !s.is_empty()) {
-            add_tracks.push(ids::parse_track(wire).ok_or_else(SubsonicError::not_found)?);
+            add_tracks.push(remote::track_raw(ctx, wire).ok_or_else(SubsonicError::not_found)?);
         }
         let remove_indices = params::all_usize(req, "songIndexToRemove")
             .map_err(|_| SubsonicError::missing("Invalid `songIndexToRemove`."))?;
+        remote::materialize_tracks(ctx, &user, &add_tracks)?;
         playlists.update(
             ctx,
             &user,

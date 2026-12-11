@@ -1,19 +1,24 @@
 //! Search3, now playing, and top songs OpenSubsonic endpoints.
 
-use crate::support::{SubsonicError, actor, blocking_payload, hydrate_track_map, settings};
+use crate::config::Remote;
+use crate::live::MAX_REMOTE_WINDOW;
+use crate::support::{SubsonicError, actor, blocking_payload, hydrate_track_map, settings, state};
+use crate::{log_events, remote};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 use timbre_edge_subsonic::convert::{album_to_id3, artist_to_id3, track_to_child};
+use timbre_edge_subsonic::convert_remote::remote_track_to_child;
 use timbre_edge_subsonic::enrich::Enrichment;
 use timbre_edge_subsonic::ids;
 use timbre_edge_subsonic::model::{NowPlayingWire, Payload, SearchResult3Wire, SongsWire};
-use timbre_edge_subsonic::model_media::NowPlayingEntryWire;
+use timbre_edge_subsonic::model_media::{ChildWire, NowPlayingEntryWire};
 use timbre_edge_subsonic::params;
 use timbre_kernel::activity::Activity;
 use timbre_kernel::catalog::{Catalog, SearchWindow, SearchWindows, Track};
 use timbre_kernel::http::{Request, Response};
-use timbre_kernel::{BoxFuture, Ctx, Fallible, MAX_PAGE_LIMIT, PageRequest};
+use timbre_kernel::identity::UserName;
+use timbre_kernel::{BoxFuture, Ctx, Fallible, MAX_PAGE_LIMIT, PageRequest, log};
 
 pub(crate) fn get_now_playing(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
     blocking_payload(ctx, req, |ctx, _req| {
@@ -188,6 +193,22 @@ pub(crate) fn search3(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
         let artist_enrich = Enrichment::for_artists(ctx, &user, &artist_ids)?;
         let album_enrich = Enrichment::for_albums(ctx, &user, &album_ids)?;
         let track_enrich = Enrichment::for_tracks(ctx, &user, &track_ids)?;
+        let mut song: Vec<ChildWire> = res
+            .tracks
+            .items
+            .iter()
+            .map(|t| track_to_child(t, &track_enrich))
+            .collect();
+        if live_search_applies(ctx, query) && song.len() < windows.tracks.count {
+            song.extend(remote_songs(
+                ctx,
+                catalog.as_ref(),
+                &user,
+                query,
+                windows.tracks,
+                song.len(),
+            )?);
+        }
 
         Ok(Payload::SearchResult3(SearchResult3Wire {
             artist: res
@@ -202,12 +223,92 @@ pub(crate) fn search3(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
                 .iter()
                 .map(|a| album_to_id3(a, &album_enrich, append_version))
                 .collect(),
-            song: res
-                .tracks
-                .items
-                .iter()
-                .map(|t| track_to_child(t, &track_enrich))
-                .collect(),
+            song,
         }))
     })
+}
+
+/// Offline-first clients sync with an empty query, which must stay local.
+fn live_search_applies(ctx: &Ctx, query: &str) -> bool {
+    settings(ctx).remote == Remote::Live && remote::federated(ctx) && !query.trim().is_empty()
+}
+
+/// Remote songs continuing the local song list: the song window runs over
+/// the local matches followed by the remote ones, so remote songs fill the
+/// slots after the last local match.
+fn remote_songs(
+    ctx: &Ctx,
+    catalog: &dyn Catalog,
+    user: &UserName,
+    query: &str,
+    window: SearchWindow,
+    local_len: usize,
+) -> Result<Vec<ChildWire>, SubsonicError> {
+    let remote_offset = if local_len > 0 {
+        0
+    } else {
+        window
+            .offset
+            .saturating_sub(local_matches(ctx, catalog, query, window.offset)?)
+    };
+    let room = window.count.saturating_sub(local_len);
+    let count = room.min(MAX_REMOTE_WINDOW.saturating_sub(remote_offset));
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let started = Instant::now();
+    let holder = state(ctx)?;
+    let outcome = holder
+        .module()
+        .live
+        .tracks(ctx, user, query, remote_offset, count);
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    log!(
+        ctx,
+        info,
+        log_events::LIVE_SEARCH,
+        providers = outcome.providers,
+        answered = outcome.answered,
+        late = outcome.late,
+        songs = outcome.items.len(),
+        elapsed_ms = elapsed_ms
+    );
+    let ids: Vec<String> = outcome
+        .items
+        .iter()
+        .map(|item| item.entity_ref.encode_wire())
+        .collect();
+    let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let enrich = Enrichment::for_tracks(ctx, user, &id_refs)?;
+    Ok(outcome
+        .items
+        .iter()
+        .zip(&ids)
+        .map(|(item, id)| remote_track_to_child(id, &item.snapshot, &enrich))
+        .collect())
+}
+
+/// Local song matches before `offset`, counted up to one page.
+fn local_matches(
+    ctx: &Ctx,
+    catalog: &dyn Catalog,
+    query: &str,
+    offset: usize,
+) -> Result<usize, SubsonicError> {
+    if offset == 0 {
+        return Ok(0);
+    }
+    let found = catalog.search(
+        ctx,
+        query,
+        SearchWindows {
+            artists: SearchWindow::default(),
+            albums: SearchWindow::default(),
+            tracks: SearchWindow {
+                count: offset.min(MAX_PAGE_LIMIT),
+                offset: 0,
+            },
+        },
+    )?;
+    Ok(found.tracks.items.len())
 }

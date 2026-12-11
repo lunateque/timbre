@@ -187,7 +187,7 @@ async fn bootstrap_users(kernel: &Arc<Kernel>, captured: &Arc<CapturedSecret>) -
 }
 
 impl FedStack {
-    pub(crate) async fn new(tag: &str) -> Self {
+    pub(crate) async fn with(tag: &str, extra_toml: &str, extra_tracks: &[&str]) -> Self {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let nonce = hex_encode(&timbre_edge_crypto::random_bytes::<8>().unwrap());
@@ -201,11 +201,10 @@ impl FedStack {
         let album_dir = music.join("Alpha");
         fs::create_dir_all(&data).unwrap();
         fs::create_dir_all(&album_dir).unwrap();
-        fs::write(
-            album_dir.join("tone.flac"),
-            include_bytes!("../../../edge/tags/tests/fixtures/tone.flac"),
-        )
-        .unwrap();
+        let tone = include_bytes!("../../../edge/tags/tests/fixtures/tone.flac");
+        for name in std::iter::once(&"tone").chain(extra_tracks) {
+            fs::write(album_dir.join(format!("{name}.flac")), tone).unwrap();
+        }
 
         let (bin, sha_hex) = build_fixture();
         let (art_port, art_hits, art_stop) = spawn_art_server();
@@ -215,12 +214,13 @@ impl FedStack {
         fs::write(
             &cfg,
             format!(
-                "[server]\ndata_dir = {:?}\n\n[library]\nroots = [{:?}]\nscan_on_start = false\nwatch = false\n\n[providers.plugins.fixture]\nbinary = {:?}\nsha256 = {:?}\nrequires_account = true\n\n[providers.plugins.fixture.env]\nTIMBRE_FIXTURE_ART_BASE = {:?}\n",
+                "[server]\ndata_dir = {:?}\n\n[library]\nroots = [{:?}]\nscan_on_start = false\nwatch = false\n\n[providers.plugins.fixture]\nbinary = {:?}\nsha256 = {:?}\nrequires_account = true\n\n[providers.plugins.fixture.env]\nTIMBRE_FIXTURE_ART_BASE = {:?}\n\n{}\n",
                 data.display().to_string(),
                 music.display().to_string(),
                 bin.display().to_string(),
                 sha_hex,
                 art_base,
+                extra_toml,
             ),
         )
         .unwrap();

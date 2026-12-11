@@ -2037,6 +2037,7 @@ dependencies = [
  "timbre-hello",
  "timbre-kernel",
  "timbre-library",
+ "timbre-mirror",
  "timbre-playlists",
  "timbre-providers",
  "timbre-radio",
@@ -2319,6 +2320,15 @@ dependencies = [
  "timbre-edge-sqlite",
  "timbre-edge-tags",
  "timbre-edge-text",
+ "timbre-kernel",
+]
+
+[[package]]
+name = "timbre-mirror"
+version = "0.0.0"
+dependencies = [
+ "timbre-edge-config",
+ "timbre-edge-sqlite",
  "timbre-kernel",
 ]
 

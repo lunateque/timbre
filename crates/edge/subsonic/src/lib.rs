@@ -7,6 +7,7 @@
 pub mod auth;
 pub mod client_info;
 pub mod convert;
+pub mod convert_remote;
 pub mod enrich;
 pub mod error;
 pub mod format;

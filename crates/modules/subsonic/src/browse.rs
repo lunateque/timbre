@@ -1,9 +1,11 @@
 //! Tag-based catalog browsing OpenSubsonic endpoints (`getGenres`, `getArtists`,
 //! `getArtist`, `getAlbum`, `getSong`, `getArtistInfo2`, `getAlbumInfo2`).
 
+use crate::remote;
 use crate::support::{SubsonicError, actor, blocking_payload, settings};
 use std::collections::BTreeMap;
 use timbre_edge_subsonic::convert::{album_to_id3, artist_to_id3, track_to_child};
+use timbre_edge_subsonic::convert_remote::remote_track_to_child;
 use timbre_edge_subsonic::enrich::Enrichment;
 use timbre_edge_subsonic::ids;
 use timbre_edge_subsonic::model::{
@@ -187,13 +189,20 @@ pub(crate) fn get_album(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>>
 pub(crate) fn get_song(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
     blocking_payload(ctx, req, |ctx, req| {
         let user = actor(ctx).ok_or_else(SubsonicError::forbidden)?;
+        let wire_id = params::required_str(req, "id")
+            .ok_or_else(|| SubsonicError::missing("Required parameter `id` is missing."))?;
+        let id = remote::track_raw(ctx, wire_id).ok_or_else(SubsonicError::not_found)?;
+        if remote::is_remote_raw(id) {
+            let snapshot = remote::snapshot(ctx, &user, id).ok_or_else(SubsonicError::not_found)?;
+            let enrich = Enrichment::for_tracks(ctx, &user, &[id])?;
+            return Ok(Payload::Song(Box::new(remote_track_to_child(
+                id, &snapshot, &enrich,
+            ))));
+        }
         let catalog = ctx
             .ports()
             .get::<dyn Catalog>()
             .ok_or_else(SubsonicError::unavailable)?;
-        let wire_id = params::required_str(req, "id")
-            .ok_or_else(|| SubsonicError::missing("Required parameter `id` is missing."))?;
-        let id = ids::parse_track(wire_id).ok_or_else(SubsonicError::not_found)?;
         let track = catalog.track(ctx, id)?;
         let enrich = Enrichment::for_tracks(ctx, &user, &[track.id.as_str()])?;
         Ok(Payload::Song(Box::new(track_to_child(&track, &enrich))))

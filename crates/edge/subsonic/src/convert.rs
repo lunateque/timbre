@@ -330,9 +330,16 @@ pub fn playlist_summary_wire(summary: &PlaylistSummary) -> PlaylistSummaryWire {
 /// Convert a kernel [`Lyrics`] entry for `track` into `StructuredLyricsWire`.
 #[must_use]
 pub fn lyrics_to_structured(track: &Track, lyrics: &Lyrics) -> StructuredLyricsWire {
+    structured_lyrics(&track.display_artist, &track.title, lyrics)
+}
+
+/// Convert a kernel [`Lyrics`] entry into `StructuredLyricsWire` under the
+/// given display artist and title.
+#[must_use]
+pub fn structured_lyrics(artist: &str, title: &str, lyrics: &Lyrics) -> StructuredLyricsWire {
     StructuredLyricsWire {
-        display_artist: track.display_artist.clone(),
-        display_title: track.title.clone(),
+        display_artist: artist.to_owned(),
+        display_title: title.to_owned(),
         lang: lyrics
             .language
             .as_deref()

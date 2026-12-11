@@ -2,6 +2,8 @@
 
 use crate::config::Settings;
 use crate::failures::SubsonicFailure;
+use crate::live::LiveSearch;
+use crate::remote;
 use crate::token::TokenKey;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -24,6 +26,7 @@ const MAX_CONCURRENT_ART: usize = 8;
 pub(crate) struct SubsonicModule {
     pub(crate) settings: OnceLock<Settings>,
     pub(crate) token_key: OnceLock<TokenKey>,
+    pub(crate) live: LiveSearch,
     art_inflight: AtomicUsize,
 }
 
@@ -32,6 +35,7 @@ impl Default for SubsonicModule {
         Self {
             settings: OnceLock::new(),
             token_key: OnceLock::new(),
+            live: LiveSearch::default(),
             art_inflight: AtomicUsize::new(0),
         }
     }
@@ -115,6 +119,7 @@ where
     F: FnOnce(&Ctx, &Request) -> Result<Payload, SubsonicError> + Send + 'static,
 {
     Box::pin(async move {
+        let ctx = remote::scoped(ctx);
         let work_ctx = ctx.clone();
         let (req, outcome) = ctx
             .blocking(move || {
@@ -171,21 +176,17 @@ impl From<Box<dyn timbre_kernel::Failure>> for SubsonicError {
     }
 }
 
-/// Hydrate ordered raw track ids (preserving duplicates, skipping vanished tracks)
-/// and attach optional `Activity` enrichment.
+/// Hydrate ordered raw track ids (preserving duplicates, skipping vanished
+/// tracks and, outside the federated scope, remote ids) and attach optional
+/// `Activity` enrichment.
 pub(crate) fn hydrate_tracks(
     ctx: &Ctx,
     catalog: &dyn Catalog,
     user: &UserName,
     ids: &[String],
 ) -> Result<Vec<ChildWire>, SubsonicError> {
-    let tracks = load_raw_tracks(ctx, catalog, ids)?;
-    let id_refs: Vec<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
-    let enrich = Enrichment::for_tracks(ctx, user, &id_refs)?;
-    Ok(tracks
-        .iter()
-        .map(|track| track_to_child(track, &enrich))
-        .collect())
+    let map = hydrate_track_map(ctx, catalog, user, ids)?;
+    Ok(ids.iter().filter_map(|id| map.get(id).cloned()).collect())
 }
 
 /// Hydrate a lookup map `raw_track_id -> ChildWire` for directory/queue/bookmark rendering.
@@ -195,10 +196,20 @@ pub(crate) fn hydrate_track_map(
     user: &UserName,
     ids: &[String],
 ) -> Result<HashMap<String, ChildWire>, SubsonicError> {
-    let tracks = load_raw_tracks(ctx, catalog, ids)?;
-    let id_refs: Vec<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
+    let (remote_ids, local_ids): (Vec<String>, Vec<String>) = ids
+        .iter()
+        .cloned()
+        .partition(|id| remote::is_remote_raw(id));
+    let tracks = load_raw_tracks(ctx, catalog, &local_ids)?;
+    let mut id_refs: Vec<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
+    let remote_refs: Vec<&str> = if remote::federated(ctx) {
+        remote_ids.iter().map(String::as_str).collect()
+    } else {
+        Vec::new()
+    };
+    id_refs.extend(remote_refs.iter().copied());
     let enrich = Enrichment::for_tracks(ctx, user, &id_refs)?;
-    let mut map = HashMap::with_capacity(tracks.len());
+    let mut map = remote::stored_children(ctx, user, &remote_refs, &enrich)?;
     for track in &tracks {
         map.insert(track.id.clone(), track_to_child(track, &enrich));
     }

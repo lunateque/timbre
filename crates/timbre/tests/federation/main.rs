@@ -19,7 +19,7 @@ use timbre_kernel::http::Method;
 #[test]
 fn end_to_end_federated_providers_entities_streaming_and_legacy_isolation() {
     TokioRuntime::block_on(async {
-        let stack = FedStack::new("slice-3-0c").await;
+        let stack = FedStack::with("slice-3-0c", "", &[]).await;
         let alice = stack.alice_key.as_str();
         let bob = stack.bob_key.as_str();
         let local_id = stack.local_track_id.as_str();
