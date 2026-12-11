@@ -165,6 +165,34 @@ async fn verify_bytes_and_timed_streaming(stack: &FedStack, alice: &str) {
     assert_ne!(FedStack::drain(get_timed.body).await, [] as [u8; 0]);
 }
 
+async fn verify_unseen_and_missing_decisions(stack: &FedStack, alice_local_json: &[(&str, &str)]) {
+    // fixture~t3 never appears in search, so only a provider fetch knows it.
+    let (st, unseen) = stack
+        .json(
+            Method::Post,
+            "/api/v1/stream/fixture~t3/decision",
+            &[],
+            alice_local_json,
+            br#"{"direct_play_codecs":["ogg","opus"]}"#,
+        )
+        .await;
+    assert_eq!(st, 200, "{unseen}");
+    assert_eq!(unseen.pointer("/source/duration_ms").unwrap(), 200_000);
+    assert_eq!(unseen.pointer("/source/sample_rate").unwrap(), 48_000);
+
+    let (st, missing) = stack
+        .json(
+            Method::Post,
+            "/api/v1/stream/fixture~nope/decision",
+            &[],
+            alice_local_json,
+            &[],
+        )
+        .await;
+    assert_eq!(st, 404, "{missing}");
+    assert_eq!(missing.pointer("/error/code").unwrap(), "plugin.not_found");
+}
+
 async fn verify_drm_transcode_and_unlink(stack: &FedStack, alice: &str, entities_cursor: &str) {
     let alice_local = [("x-timbre-key", alice)];
     let alice_fed = [
@@ -216,6 +244,8 @@ async fn verify_drm_transcode_and_unlink(stack: &FedStack, alice: &str, entities
         .await;
     assert_eq!(st, 200);
     assert_eq!(dec.pointer("/mode").unwrap(), "direct");
+
+    verify_unseen_and_missing_decisions(stack, &alice_local_json).await;
 
     assert_eq!(
         stack

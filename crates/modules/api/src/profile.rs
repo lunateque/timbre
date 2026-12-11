@@ -9,6 +9,7 @@ use timbre_kernel::catalog::MediaSource;
 use timbre_kernel::directory::{Directory, StreamFormat, StreamProfile};
 use timbre_kernel::entities::Entities;
 use timbre_kernel::entity::{EntityKind, EntityRef, EntitySnapshot};
+use timbre_kernel::identity::UserName;
 use timbre_kernel::media::{CodecProfile, PlaybackDecision};
 use timbre_kernel::providers::Providers;
 use timbre_kernel::{Ctx, log};
@@ -101,19 +102,33 @@ pub(crate) fn remote_media_source(verdict: &PlaybackDecision) -> MediaSource {
 }
 
 /// The requesting user's snapshot of remote track `id`: the provider browse
-/// cache first, then the durable entity row.
+/// cache, then the durable entity row, then a provider `fetch` for a track
+/// the user has never browsed.
 pub(crate) async fn remote_snapshot(ctx: &Ctx, id: &str) -> Option<EntitySnapshot> {
     let user = ctx.principal().map(|p| p.user().clone())?;
     let entity_ref = EntityRef::parse_wire(EntityKind::Track, id).ok()?;
-    if let Some(item) = ctx
-        .ports()
-        .get::<dyn Providers>()
+    let providers = ctx.ports().get::<dyn Providers>();
+    if let Some(item) = providers
+        .as_ref()
         .and_then(|p| p.cached_snapshot(&user, &entity_ref))
     {
         return Some(item.snapshot);
     }
+    if let Some(snapshot) = stored_snapshot(ctx, &user, id).await {
+        return Some(snapshot);
+    }
+    let fetched = providers?.fetch(ctx, &user, vec![entity_ref.clone()]).await;
+    fetched
+        .ok()?
+        .into_iter()
+        .find(|item| item.entity_ref == entity_ref)
+        .map(|item| item.snapshot)
+}
+
+async fn stored_snapshot(ctx: &Ctx, user: &UserName, id: &str) -> Option<EntitySnapshot> {
     let entities = ctx.ports().get::<dyn Entities>()?;
     let work_ctx = ctx.clone();
+    let user = user.clone();
     let id = id.to_owned();
     let resolved = ctx
         .blocking(move || entities.resolve_stored(&work_ctx, &user, EntityKind::Track, &[&id]))

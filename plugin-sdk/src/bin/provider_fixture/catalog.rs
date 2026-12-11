@@ -49,6 +49,13 @@ pub(crate) fn lookup_item(raw: &str) -> Option<Value> {
 fn base_item(native: &str) -> Option<Value> {
     match native {
         "t1" => Some(track_item("t1", "Fixture Track One", 180_000, 1, "bytes")),
+        "t3" => Some(track_item(
+            "t3",
+            "Fixture Unlisted Track",
+            200_000,
+            9,
+            "bytes",
+        )),
         "t2" => Some(track_item("t2", "Fixture Timed Track", 210_000, 2, "timed")),
         "drm1" => Some(track_item(
             "drm1",
@@ -132,7 +139,7 @@ pub(crate) fn locate_track(params: &Value) -> Result<Value, PluginError> {
     let seq = LOCATE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
 
     match strip_prefix(raw) {
-        "t1" | "crash_mid" => Ok(json!({
+        "t1" | "t3" | "crash_mid" => Ok(json!({
             "proxied": {
                 "size": FIXTURE_TRACK_SIZE,
                 "format": "ogg_vorbis_320",

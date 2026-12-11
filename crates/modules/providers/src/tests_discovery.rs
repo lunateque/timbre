@@ -218,3 +218,18 @@ fn legacy_plugin_rejects_new_operations_and_still_requires_a_link() {
         assert_eq!(err.status(), 501);
     });
 }
+
+#[test]
+fn unknown_remote_track_is_not_found_with_a_stable_code() {
+    let env = "[providers.plugins.fixture.env]\nTIMBRE_FIXTURE_ACCOUNT_OPTIONAL = \"1\"\n";
+    with_fixture("not-found", env, |ctx| async move {
+        let (alice, _) = names();
+        let providers = ctx.ports().get::<dyn Providers>().expect("Providers");
+        let err = providers
+            .probe_head(&ctx, &alice, track("missing"), Vec::new())
+            .await
+            .expect_err("unknown track");
+        assert_eq!(err.status(), 404);
+        assert_eq!(err.code().as_str(), "plugin.not_found");
+    });
+}

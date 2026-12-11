@@ -248,13 +248,15 @@ impl PluginClient {
                 if let Some(reason) = UnavailableReason::from_remote_code(&env.code) {
                     return Ok(LocateOutcome::Unavailable(reason));
                 }
-                Err(PluginFailure::RpcError {
-                    remote_code: env.code,
-                    status: 502,
-                    message: env.message,
-                    retryable: env.retryable,
+                // A stream error status reaches media clients, so only statuses
+                // they act on pass through; anything else stays a 502.
+                let mut failure = env.into_failure();
+                if let PluginFailure::RpcError { status, .. } = &mut failure
+                    && !matches!(*status, 401 | 403 | 404 | 410 | 429)
+                {
+                    *status = 502;
                 }
-                .boxed())
+                Err(failure.boxed())
             }
         }
     }

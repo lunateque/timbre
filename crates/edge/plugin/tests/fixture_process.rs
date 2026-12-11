@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use timbre_edge_plugin::checksum::{Sha256Pin, hash_file_sync};
-use timbre_edge_plugin::failures::{RPC_ERROR, TIMEOUT};
+use timbre_edge_plugin::failures::{NOT_FOUND, RPC_ERROR, TIMEOUT};
 use timbre_edge_plugin::rpc::{CredentialsCallback, PluginAccount};
 use timbre_edge_plugin::supervisor::{PluginClient, PluginConfig, PluginSupervisor};
 use timbre_kernel::providers::ProviderHealth;
@@ -155,9 +155,9 @@ async fn assert_env_isolation_and_error_status(client: &PluginClient) -> Result<
     else {
         return Err("expected locate to fail with not_found".to_owned());
     };
-    if not_found.code() != RPC_ERROR || not_found.status() != 404 {
+    if not_found.code() != NOT_FOUND || not_found.status() != 404 {
         return Err(format!(
-            "expected 404 RPC_ERROR, got {} / {}",
+            "expected 404 NOT_FOUND, got {} / {}",
             not_found.code().as_str(),
             not_found.status()
         ));

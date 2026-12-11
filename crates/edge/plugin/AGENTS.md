@@ -52,4 +52,4 @@ None.
 `plugin.protocol_error`, `plugin.checksum_mismatch`, `plugin.invalid_config`,
 `plugin.spawn_failed`, `plugin.handshake_failed`, `plugin.timeout`,
 `plugin.cancelled`, `plugin.busy`, `plugin.unavailable`, `plugin.failed`,
-`plugin.rpc_error`, `plugin.io_error`.
+`plugin.rpc_error`, `plugin.not_found`, `plugin.io_error`.

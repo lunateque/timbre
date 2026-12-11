@@ -43,6 +43,9 @@ pub(crate) fn extended_meta(native: &str) -> Option<Value> {
             "has_synced_lyrics": false,
             "formats": [{"codec": "mp3", "bitrate_kbps": 128, "sample_rate_hz": 44_100}]
         })),
+        "t3" => Some(json!({
+            "formats": [{"codec": "vorbis", "bitrate_kbps": 320, "sample_rate_hz": 48_000}]
+        })),
         "preview1" => Some(json!({
             "preview": {"is_preview": true, "full_duration_ms": 214_000}
         })),

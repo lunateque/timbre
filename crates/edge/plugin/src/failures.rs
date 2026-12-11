@@ -26,6 +26,8 @@ pub const UNAVAILABLE: FailureCode = FailureCode::new("plugin.unavailable");
 pub const FAILED: FailureCode = FailureCode::new("plugin.failed");
 /// Plugin returned a structured `ERR` frame for a request.
 pub const RPC_ERROR: FailureCode = FailureCode::new("plugin.rpc_error");
+/// Plugin reported that the requested item does not exist.
+pub const NOT_FOUND: FailureCode = FailureCode::new("plugin.not_found");
 /// Pipe or filesystem I/O failure talking to the plugin process.
 pub const IO_ERROR: FailureCode = FailureCode::new("plugin.io_error");
 
@@ -251,6 +253,7 @@ impl Failure for PluginFailure {
             Self::Busy { .. } => BUSY,
             Self::Unavailable { .. } => UNAVAILABLE,
             Self::Failed { .. } => FAILED,
+            Self::RpcError { remote_code, .. } if remote_code == "not_found" => NOT_FOUND,
             Self::RpcError { .. } => RPC_ERROR,
             Self::IoError { .. } => IO_ERROR,
         }
