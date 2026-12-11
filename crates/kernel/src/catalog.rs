@@ -1,16 +1,18 @@
 //! Protocol-independent access to the scanned, tag-based music catalog.
 
+mod keys;
 mod metadata;
 mod song;
 mod sync;
 
+pub use keys::*;
 pub use metadata::*;
 pub use song::*;
 pub use sync::*;
 
 use crate::page::{Page, PageRequest};
 use crate::{Ctx, Fallible, Port, SyncCursor};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 /// Ordering or filter for album browsing.
@@ -338,4 +340,41 @@ pub trait Catalog: Port {
     /// `limit` exceeds [`MAX_PAGE_LIMIT`](crate::MAX_PAGE_LIMIT)
     /// (`kernel.page_too_large`), or the catalog snapshot cannot be read.
     fn sync_since(&self, ctx: &Ctx, cursor: SyncCursor, limit: usize) -> Fallible<CatalogSyncPage>;
+
+    /// Local tracks whose tags carry one of `values` (already normalized with
+    /// [`normalize_key`]) for `key`, at most [`MAX_PAGE_LIMIT`](crate::MAX_PAGE_LIMIT)
+    /// values per call. A catalog without key lookup reports no matches.
+    ///
+    /// # Errors
+    /// Returns `kernel.page_too_large` for too many values, or a storage failure.
+    fn tracks_by_key(
+        &self,
+        ctx: &Ctx,
+        key: TrackKey,
+        values: &[&str],
+    ) -> Fallible<Vec<KeyedTrack>> {
+        let _ = (ctx, key, values);
+        Ok(Vec::new())
+    }
+
+    /// Directory that accepts archived audio files for indexing, or `None`
+    /// when the administrator configured none.
+    ///
+    /// # Errors
+    /// Returns a failure when the configured directory is unusable.
+    fn import_dir(&self, ctx: &Ctx) -> Fallible<Option<PathBuf>> {
+        let _ = ctx;
+        Ok(None)
+    }
+
+    /// Index one file previously written under [`Catalog::import_dir`] and
+    /// return its track id; `None` when the file could not be indexed as audio.
+    ///
+    /// # Errors
+    /// Returns a failure when the path lies outside the import directory or
+    /// the scan cannot run.
+    fn index_imported(&self, ctx: &Ctx, path: &Path) -> Fallible<Option<String>> {
+        let _ = (ctx, path);
+        Ok(None)
+    }
 }

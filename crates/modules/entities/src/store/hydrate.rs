@@ -45,6 +45,15 @@ pub(crate) struct RawItemRow {
     provider_liked: Option<i64>,
     unavailable_code: Option<i64>,
     meta_json: Option<String>,
+    archivable: i64,
+    /// Canonical id this row was merged into, when it is an alias.
+    pub(crate) alias_to: Option<String>,
+}
+
+impl RawItemRow {
+    pub(crate) const fn seq(&self) -> i64 {
+        self.seq
+    }
 }
 
 pub(crate) fn map_item_row(r: &Row<'_>) -> timbre_edge_sqlite::rusqlite::Result<RawItemRow> {
@@ -69,6 +78,8 @@ pub(crate) fn map_item_row(r: &Row<'_>) -> timbre_edge_sqlite::rusqlite::Result<
         provider_liked: r.get(17)?,
         unavailable_code: r.get(18)?,
         meta_json: r.get(19)?,
+        archivable: r.get(20)?,
+        alias_to: r.get(21)?,
     })
 }
 
@@ -101,6 +112,7 @@ pub(crate) fn hydrate(raw: RawItemRow, sources: Vec<SourceLinkInfo>) -> Fallible
         playable_formats,
         provider_liked: raw.provider_liked.map(|v| v != 0),
         meta: super::meta::decode(raw.meta_json.as_deref())?,
+        archivable: raw.archivable != 0,
         rev: u64::try_from(raw.rev).unwrap_or(1),
     };
     Ok(StoredEntity {
@@ -115,7 +127,8 @@ pub(crate) fn hydrate(raw: RawItemRow, sources: Vec<SourceLinkInfo>) -> Fallible
     })
 }
 
-/// Load source links for one `(user, canonical_id)`.
+/// Load source links for one `(user, canonical_id)`, including the links of
+/// every entity aliased into it; dropping an alias drops them again.
 pub(crate) fn load_links(
     sql: &Connection,
     user: &str,
@@ -125,7 +138,9 @@ pub(crate) fn load_links(
         .prepare_cached(
             "SELECT source, native, delivery, origin, confidence, quality_hint
              FROM entities_source_link
-             WHERE user = ?1 AND canonical_id = ?2",
+             WHERE user = ?1 AND (canonical_id = ?2 OR canonical_id IN (
+                 SELECT canonical_id FROM entities_item WHERE user = ?1 AND alias_to = ?2))
+             ORDER BY origin, source, native",
         )
         .map_err(|e| sql_err(&e))?;
     let rows = stmt

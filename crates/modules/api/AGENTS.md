@@ -16,10 +16,24 @@ explicit `StreamFormat::Raw` and forced `StreamFormat::Transcode` overrides
 ## Ports
 
 Consumes optional kernel ports `Catalog`, `Media`, `Artwork`, `Folders`,
-`Playlists`, `Activity`, `Directory`, and `DeviceControl`. Every endpoint
+`Playlists`, `Activity`, `Directory`, `DeviceControl`, and `Entities`. Every endpoint
 tolerates absent ports by answering `501 api.unavailable` in the JSON error
 envelope, and `GET /api/v1/capabilities` dynamically reports registered auth
 modes and modules.
+
+## Entity source routes
+
+- `PUT /api/v1/entities/{id}/links/{track}`: pin local track `track` onto the
+  caller's entity (`user` link, survives rescans).
+- `DELETE /api/v1/entities/{id}/links/{track}`: unlink and reject it, so no
+  rescan links it again; remote delivery resumes.
+- `DELETE /api/v1/entities/{id}/links/{track}/override`: forget the manual
+  decision and let strong-key matching decide again.
+- `POST /api/v1/entities/{id}/archive`: `Entities::archive`; answers
+  `{id, track_id, bytes, reused}`.
+
+The link routes answer the updated entity. `POST /api/v1/stream/{id}/decision`
+decides a remote id with a linked local file as that file.
 
 ## Config (`[api]`)
 

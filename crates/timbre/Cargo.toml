@@ -36,6 +36,7 @@ timbre-edge-api.workspace = true
 timbre-edge-crypto.workspace = true
 timbre-edge-fetch.workspace = true
 timbre-edge-subsonic.workspace = true
+timbre-edge-tags = { workspace = true, features = ["fixtures"] }
 
 [features]
 default = ["activity", "api", "audit", "auth", "auth_guard", "entities", "folders", "hello", "library", "playlists", "providers", "stream", "subsonic", "subsonic_legacy"]
@@ -57,6 +58,11 @@ subsonic_legacy = ["dep:timbre-subsonic_legacy"]
 [[test]]
 name = "auth_cli"
 required-features = ["auth"]
+
+[[test]]
+name = "ownership"
+path = "tests/ownership/main.rs"
+required-features = ["activity", "api", "auth", "entities", "library", "playlists", "providers", "stream"]
 
 [[test]]
 name = "federation"

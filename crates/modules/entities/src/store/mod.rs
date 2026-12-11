@@ -1,6 +1,7 @@
 //! Pure SQLite persistence helpers for `entities_*` tables.
 
 mod hydrate;
+pub(crate) mod links;
 mod meta;
 
 #[cfg(test)]
@@ -11,6 +12,7 @@ use crate::failures::EntitiesFailure;
 use timbre_edge_sqlite::json;
 use timbre_edge_sqlite::rusqlite::{Connection, OptionalExtension as _, params};
 use timbre_kernel::Fallible;
+use timbre_kernel::catalog::{TrackKey, normalize_key};
 use timbre_kernel::entity::{Entity, LinkOrigin, ProviderId, Retention, Unavailability};
 use timbre_kernel::identity::UserName;
 use timbre_kernel::providers::ProviderItem;
@@ -60,6 +62,12 @@ pub(crate) fn user_seq_state(sql: &Connection, user: &str) -> Fallible<(u64, u64
     })
 }
 
+/// Column list read by [`map_item_row`].
+pub(crate) const ITEM_COLUMNS: &str = "canonical_id, kind, seq, rev, title, artists_json,
+    album_ref, album_name, duration_ms, isrc, art_id, explicit, track_number, disc_number,
+    year, region, playable_formats_json, provider_liked, unavailable_code, meta_json,
+    archivable, alias_to";
+
 /// Load one stored entity by `(user, canonical_id)` along with its source links.
 pub(crate) fn load_one(
     sql: &Connection,
@@ -68,11 +76,9 @@ pub(crate) fn load_one(
 ) -> Fallible<Option<StoredEntity>> {
     let row = sql
         .query_row(
-            "SELECT canonical_id, kind, seq, rev, title, artists_json, album_ref, album_name,
-                    duration_ms, isrc, art_id, explicit, track_number, disc_number, year,
-                    region, playable_formats_json, provider_liked, unavailable_code, meta_json
-             FROM entities_item
-             WHERE user = ?1 AND canonical_id = ?2",
+            &format!(
+                "SELECT {ITEM_COLUMNS} FROM entities_item WHERE user = ?1 AND canonical_id = ?2"
+            ),
             params![user, canonical_id],
             map_item_row,
         )
@@ -81,6 +87,26 @@ pub(crate) fn load_one(
     let Some(raw) = row else {
         return Ok(None);
     };
+    if let Some(target) = raw.alias_to.as_deref() {
+        // Aliases never chain (`record_alias` re-points incoming aliases), so
+        // one hop reaches the surviving entity.
+        let target_row = sql
+            .query_row(
+                &format!(
+                    "SELECT {ITEM_COLUMNS} FROM entities_item
+                     WHERE user = ?1 AND canonical_id = ?2 AND alias_to IS NULL"
+                ),
+                params![user, target],
+                map_item_row,
+            )
+            .optional()
+            .map_err(|e| sql_err(&e))?;
+        let Some(survivor) = target_row else {
+            return Ok(None);
+        };
+        let sources = load_links(sql, user, &survivor.canonical_id)?;
+        return Ok(Some(hydrate(survivor, sources)?));
+    }
     let sources = load_links(sql, user, canonical_id)?;
     Ok(Some(hydrate(raw, sources)?))
 }
@@ -136,14 +162,14 @@ INSERT INTO entities_item (
     title, artists_json, album_ref, album_name, duration_ms,
     isrc, art_id, explicit, track_number, disc_number, year,
     region, playable_formats_json, provider_liked, meta_json,
-    first_missing_at_ms, unavailable_code
+    first_missing_at_ms, unavailable_code, archivable, mbid
 ) VALUES (
     ?1, ?2, ?3, ?4, ?5, ?6,
     ?7, ?8, ?9, ?10, 1,
     ?11, ?12, ?13, ?14, ?15,
     ?16, ?17, ?18, ?19, ?20, ?21,
     ?22, ?23, ?24, ?25,
-    NULL, NULL
+    NULL, NULL, ?26, ?27
 )
 ON CONFLICT(user, canonical_id) DO UPDATE SET
     delivery = excluded.delivery,
@@ -173,6 +199,8 @@ ON CONFLICT(user, canonical_id) DO UPDATE SET
     playable_formats_json = excluded.playable_formats_json,
     provider_liked = excluded.provider_liked,
     meta_json = excluded.meta_json,
+    archivable = excluded.archivable,
+    mbid = excluded.mbid,
     first_missing_at_ms = NULL,
     unavailable_code = NULL";
 
@@ -241,6 +269,11 @@ pub(crate) fn upsert_materialized(
             &formats_json,
             s.provider_liked.map(i64::from),
             &meta_json,
+            i64::from(s.archivable),
+            s.meta
+                .mbid
+                .as_deref()
+                .and_then(|raw| normalize_key(TrackKey::RecordingMbid, raw)),
         ],
     )
     .map_err(|e| sql_err(&e))?;
@@ -290,6 +323,11 @@ pub(crate) fn tombstone_delete(tx: &Connection, user: &str, canonical_id: &str) 
     )
     .map_err(|e| sql_err(&e))?;
     tx.execute(
+        "DELETE FROM entities_link_override WHERE user = ?1 AND canonical_id = ?2",
+        params![user, canonical_id],
+    )
+    .map_err(|e| sql_err(&e))?;
+    tx.execute(
         "INSERT INTO entities_tombstone (user, seq, canonical_id) VALUES (?1, ?2, ?3)",
         params![user, seq_i64, canonical_id],
     )
@@ -322,6 +360,8 @@ pub(crate) fn purge_provider(
 pub(crate) fn purge_user(tx: &Connection, user: &UserName) -> Fallible<usize> {
     let u = user.as_str();
     tx.execute("DELETE FROM entities_source_link WHERE user = ?1", [u])
+        .map_err(|e| sql_err(&e))?;
+    tx.execute("DELETE FROM entities_link_override WHERE user = ?1", [u])
         .map_err(|e| sql_err(&e))?;
     let removed = tx
         .execute("DELETE FROM entities_item WHERE user = ?1", [u])

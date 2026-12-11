@@ -16,6 +16,8 @@ pub(crate) struct Settings {
     pub(crate) art_cache_mb: u64,
     pub(crate) append_version_to_title: bool,
     pub(crate) tags: BTreeMap<String, Vec<String>>,
+    /// Directory inside a root that receives archived files; unset disables archiving.
+    pub(crate) import_dir: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -28,6 +30,7 @@ impl Default for Settings {
             art_cache_mb: 1024,
             append_version_to_title: false,
             tags: BTreeMap::new(),
+            import_dir: None,
         }
     }
 }

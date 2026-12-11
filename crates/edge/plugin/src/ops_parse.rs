@@ -204,7 +204,11 @@ pub(crate) fn parse_item(provider: &ProviderId, raw: WireItem) -> Fallible<Provi
         Some("public") => SnapshotScope::Public,
         _ => SnapshotScope::Account,
     };
-    let ExtractedMeta { meta, unknown } = extract(raw.rest);
+    let ExtractedMeta {
+        meta,
+        archivable,
+        unknown,
+    } = extract(raw.rest);
     let snapshot = EntitySnapshot {
         title: raw.title,
         artists,
@@ -221,6 +225,7 @@ pub(crate) fn parse_item(provider: &ProviderId, raw: WireItem) -> Fallible<Provi
         playable_formats: raw.playable_formats,
         provider_liked: raw.provider_liked,
         meta,
+        archivable,
         rev: 0,
     };
     Ok(ProviderItem {

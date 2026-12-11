@@ -76,6 +76,9 @@ pub struct EntityWire {
     /// Extended metadata keys.
     #[serde(flatten)]
     pub meta: ItemMetaWire,
+    /// The source allows archiving the full original into the library.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub archivable: bool,
     /// Snapshot revision number.
     pub rev: u64,
     /// Per-user sync sequence number.
@@ -94,6 +97,19 @@ pub struct EntitiesBatchWire {
     pub entities: Vec<EntityWire>,
     /// Input ids that were unknown for the requesting user.
     pub missing: Vec<String>,
+}
+
+/// Response for `POST /api/v1/entities/{id}/archive`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ArchiveWire {
+    /// Canonical entity id the archived file now plays under.
+    pub id: String,
+    /// Local catalog track id of the archived file.
+    pub track_id: String,
+    /// Size of the archived file in bytes.
+    pub bytes: u64,
+    /// An earlier archive was indexed again without downloading.
+    pub reused: bool,
 }
 
 /// Removed entity reported in `entities` delta sync.
@@ -160,6 +176,7 @@ pub fn entity_wire(entity: Entity, unavailable: Option<Unavailability>) -> Entit
         playable_formats: s.playable_formats,
         provider_liked: s.provider_liked,
         meta: item_meta_wire(s.meta),
+        archivable: s.archivable,
         rev: s.rev,
         seq: entity.seq,
         sources: entity.sources.into_iter().map(source_link_wire).collect(),

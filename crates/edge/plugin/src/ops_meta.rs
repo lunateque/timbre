@@ -12,6 +12,8 @@ const MAX_EXT_BYTES: usize = 32 * 1024;
 /// Metadata read from an item plus the names of keys the protocol does not define.
 pub(crate) struct ExtractedMeta {
     pub(crate) meta: EntityMeta,
+    /// Optional per-item `archivable` flag; anything but `true` reads as `false`.
+    pub(crate) archivable: bool,
     pub(crate) unknown: Vec<String>,
 }
 
@@ -23,6 +25,7 @@ pub(crate) fn extract(mut rest: Map<String, Value>) -> ExtractedMeta {
         Some(other) => Map::from_iter([("ext".to_owned(), other)]),
         None => Map::new(),
     };
+    let archivable = take_bool(&mut rest, &mut ext, "archivable").unwrap_or(false);
     let mut meta = EntityMeta {
         release_date: take_text(&mut rest, &mut ext, "release_date"),
         genres: take_labels(&mut rest, &mut ext, "genres"),
@@ -54,7 +57,11 @@ pub(crate) fn extract(mut rest: Map<String, Value>) -> ExtractedMeta {
     {
         meta.ext = Some(text);
     }
-    ExtractedMeta { meta, unknown }
+    ExtractedMeta {
+        meta,
+        archivable,
+        unknown,
+    }
 }
 
 fn misfit(ext: &mut Map<String, Value>, key: &str, value: Value) {

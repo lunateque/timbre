@@ -2,12 +2,13 @@
 
 use crate::config::{Settings, shared_db};
 use crate::failures::EntitiesFailure;
+use crate::log_events::LINK_RECONCILE_FAILED;
 use crate::store;
 use crate::sync_read;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
-use timbre_kernel::entities::{Entities, SourceLinkUpsert};
+use timbre_kernel::entities::{Archived, Entities, LinkOverride, SourceLinkUpsert};
 use timbre_kernel::entity::{
     AccountView, EntityKind, EntityRef, EntitySyncPage, Resolved, Retention, Unavailability,
     effective_delivery,
@@ -15,7 +16,7 @@ use timbre_kernel::entity::{
 use timbre_kernel::identity::UserName;
 use timbre_kernel::page::Window;
 use timbre_kernel::providers::{ProviderItem, Providers};
-use timbre_kernel::{BoxFuture, Ctx, Fallible, Port, SyncCursor};
+use timbre_kernel::{BoxFuture, Ctx, Fallible, Port, SyncCursor, log};
 
 /// Module state implementing [`Entities`].
 #[derive(Default)]
@@ -100,18 +101,48 @@ impl Entities for EntitiesService {
         Box::pin(async move { materialize_impl(&ctx, &user, refs, retention).await })
     }
 
-    fn upsert_source_link(&self, _ctx: &Ctx, _link: &SourceLinkUpsert<'_>) -> Fallible {
-        Err(EntitiesFailure::NotSupported(
-            "Cross-provider source linking is not enabled in this release.",
-        )
-        .boxed())
+    fn upsert_source_link(&self, ctx: &Ctx, link: &SourceLinkUpsert<'_>) -> Fallible {
+        crate::manual::upsert_source_link(ctx, link)
     }
 
-    fn record_alias(&self, _ctx: &Ctx, _from_id: &str, _to_id: &str) -> Fallible {
-        Err(EntitiesFailure::NotSupported(
-            "Canonical entity alias merging is not enabled in this release.",
-        )
-        .boxed())
+    fn record_alias(&self, ctx: &Ctx, user: &UserName, from_id: &str, to_id: &str) -> Fallible {
+        crate::manual::record_alias(ctx, user, from_id, to_id)
+    }
+
+    fn remove_alias(&self, ctx: &Ctx, user: &UserName, from_id: &str) -> Fallible {
+        crate::manual::remove_alias(ctx, user, from_id)
+    }
+
+    fn local_source(
+        &self,
+        ctx: &Ctx,
+        user: &UserName,
+        canonical_id: &str,
+    ) -> Fallible<Option<String>> {
+        crate::manual::local_source(ctx, user, canonical_id)
+    }
+
+    fn set_local_link(
+        &self,
+        ctx: &Ctx,
+        user: &UserName,
+        canonical_id: &str,
+        local_track: &str,
+        action: LinkOverride,
+    ) -> Fallible {
+        crate::manual::set_local_link(ctx, user, canonical_id, local_track, action)
+    }
+
+    fn archive(
+        &self,
+        ctx: &Ctx,
+        user: &UserName,
+        canonical_id: &str,
+    ) -> BoxFuture<Fallible<Archived>> {
+        let ctx = ctx.clone();
+        let user = user.clone();
+        let id = canonical_id.to_owned();
+        Box::pin(async move { crate::archive::archive(&ctx, &user, &id).await })
     }
 
     fn record_availability_check(
@@ -136,7 +167,7 @@ impl Entities for EntitiesService {
     }
 }
 
-async fn materialize_impl(
+pub(crate) async fn materialize_impl(
     ctx: &Ctx,
     user: &UserName,
     refs: Vec<EntityRef>,
@@ -236,6 +267,7 @@ async fn materialize_impl(
     let items_to_write: Vec<ProviderItem> = to_store.into_values().collect();
     let write_ctx = ctx.clone();
     let user_w = user.as_str().to_owned();
+    let user_l = user.clone();
     ctx.blocking(move || {
         let shared = shared_db(&write_ctx)?;
         let db = shared.get(&write_ctx)?;
@@ -244,11 +276,27 @@ async fn materialize_impl(
                 store::upsert_materialized(tx, &user_w, item, retention, now)?;
             }
             Ok(())
-        })
+        })?;
+        relink_after_materialize(&write_ctx, &user_l);
+        Ok::<(), Box<dyn timbre_kernel::Failure>>(())
     })
     .await??;
 
     Ok(ordered_ids)
+}
+
+/// A remote track materialized after its local file was indexed links here;
+/// a failed pass must not undo the user's star or playlist add.
+fn relink_after_materialize(ctx: &Ctx, user: &UserName) {
+    if let Err(failure) = crate::autolink::reconcile(ctx, Some(user)) {
+        log!(
+            ctx,
+            warn,
+            LINK_RECONCILE_FAILED,
+            user = user.as_str(),
+            code = failure.code().as_str()
+        );
+    }
 }
 
 fn dedup_refs(refs: &[EntityRef]) -> Vec<EntityRef> {
@@ -262,7 +310,7 @@ fn dedup_refs(refs: &[EntityRef]) -> Vec<EntityRef> {
     out
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());

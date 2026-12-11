@@ -82,6 +82,13 @@ pub(crate) fn decision(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> 
             Err(err) => return Ok(err.into_response(&ctx)),
         };
 
+        let remote = EntityRef::parse_wire(EntityKind::Track, &id).is_ok_and(|r| !r.is_local());
+        // A remote id with a linked local file decides as that file.
+        let id = if remote {
+            crate::links::linked_local(&ctx, &id).await.unwrap_or(id)
+        } else {
+            id
+        };
         if EntityRef::parse_wire(EntityKind::Track, &id).is_ok_and(|r| !r.is_local()) {
             return match media.decide(&ctx, &id, ClientCapabilities::default()).await {
                 Ok(verdict) => {

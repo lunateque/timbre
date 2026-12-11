@@ -11,8 +11,8 @@ mod catalog;
 mod discovery;
 
 use catalog::{
-    DEFAULT_CRASH_OFFSET, DEFAULT_TIMED_BYTES, FIXTURE_TRACK_SIZE, catalog_items, locate_track,
-    lookup_item, param_str, param_u64, strip_prefix,
+    ARCHIVE_AUDIO, DEFAULT_CRASH_OFFSET, DEFAULT_TIMED_BYTES, FIXTURE_TRACK_SIZE, catalog_items,
+    locate_track, lookup_item, param_str, param_u64, strip_prefix,
 };
 use serde_json::{Value, json};
 use std::io::{self, Write};
@@ -79,6 +79,33 @@ fn stream_pattern(
         }
     }
     writer.finish()
+}
+
+/// Serve a byte range of [`ARCHIVE_AUDIO`].
+fn read_archive_audio(params: &Value) -> ResponseOutcome {
+    let total = ARCHIVE_AUDIO.len();
+    let offset = param_u64(params, "offset")
+        .and_then(|v| usize::try_from(v).ok())
+        .unwrap_or(0)
+        .min(total);
+    let len = param_u64(params, "len")
+        .and_then(|v| usize::try_from(v).ok())
+        .unwrap_or(total);
+    let end = offset.saturating_add(len).min(total);
+    ResponseOutcome::stream(None, move |mut writer| {
+        let chunk = usize::try_from(MAX_DATA_FRAME).unwrap_or(16_384);
+        for piece in ARCHIVE_AUDIO
+            .get(offset..end)
+            .unwrap_or_default()
+            .chunks(chunk)
+        {
+            if writer.is_cancelled() {
+                return Err(PluginError::cancelled());
+            }
+            writer.write_chunk(piece)?;
+        }
+        writer.finish()
+    })
 }
 
 struct FixtureProvider;
@@ -173,6 +200,9 @@ impl FixtureProvider {
         let raw = param_str(params, &["native", "id"])
             .ok_or_else(|| PluginError::invalid_request("missing track native id"))?;
         let native = strip_prefix(raw);
+        if native == "arc1" {
+            return Ok(read_archive_audio(params));
+        }
         if native != "t1" && native != "crash_mid" {
             return Err(PluginError::not_found(format!(
                 "unsupported read: {native}"

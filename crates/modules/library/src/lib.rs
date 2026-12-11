@@ -11,7 +11,9 @@ mod credits;
 mod digest;
 pub mod failures;
 mod group;
+mod imports;
 mod jobs;
+mod keys;
 pub mod log_events;
 mod lrc;
 mod media;
@@ -105,6 +107,7 @@ pub fn register(registry: &mut Registry) -> Fallible {
     registry.provide::<dyn LibraryState>(library)?;
     registry.migration("library", 1, include_str!("schema.sql"))?;
     registry.migration("library", 2, include_str!("sync.sql"))?;
+    registry.migration("library", 3, include_str!("keys.sql"))?;
     registry.permission(SCAN_PERMISSION, "Run a library scan")?;
     registry.job(log_events::SCAN_RUN, jobs::scan)?;
     registry.job(log_events::WATCH, jobs::watch)?;

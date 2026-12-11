@@ -16,9 +16,18 @@ scan_workers = 4 # omitted: available parallelism
 art_cache_mb = 1024 # 0 disables caching, not thumbnails
 append_version_to_title = false
 
+import_dir = "/srv/music/Archive" # optional; must lie inside a root
+
 [library.tags]
 artist = [" feat. ", " ft. "]
 ```
+
+`import_dir` is the only place the server writes into a music root: archived
+originals land there and `Catalog::index_imported` runs an incremental scan
+for them (waiting up to a minute for a running scan). Unset, archiving is
+disabled. Every indexed track's ISRCs and recording MBID are kept normalized
+in `library_track_keys` (migration `3`, backfilled from stored tags) for
+`Catalog::tracks_by_key`.
 
 `scan` reconciles folder hashes; `scan --full` rereads tags without changing
 identity. A `scan` that shutdown interrupted leaves a consistent index and
@@ -62,10 +71,11 @@ ignore files never enter the queue.
 
 ## Signals
 
-The module publishes and consumes no signals.
+Publishes `CatalogIndexed` after a pass that changed the tree; consumes none.
 
 ## Failures
 
 Failure codes live in `src/failures.rs`. Query errors are mapped by `edge/sqlite`.
 Scan lifecycle and progress, unreadable inputs, ambiguous relinks, watcher
-overflow and explanations are declared in `src/log_events.rs`.
+overflow, explanations and `library.imported` (an archived file was indexed:
+`path`, `indexed`, `track`) are declared in `src/log_events.rs`.

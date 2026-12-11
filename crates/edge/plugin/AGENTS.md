@@ -30,6 +30,10 @@ for out-of-process `timbre-provider-v1` music provider plugins.
   restarts with exponential backoff (`1s..60s`), and transitions to
   `ProviderHealth::Failed` after 5 crashes within 5 minutes.
 
+Items may carry an optional boolean `archivable`; only a JSON `true` sets
+`EntitySnapshot::archivable`, anything else reads as `false` (a mistyped
+value lands in `ext`).
+
 ## Ports
 
 None; consumed by the `providers` module to host external provider plugins.

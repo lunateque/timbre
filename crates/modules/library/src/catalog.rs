@@ -7,8 +7,9 @@ use crate::{Library, catalog_extra, media, scan, search, views};
 use timbre_edge_sqlite::rusqlite::{Connection, Params, params};
 use timbre_edge_text::fold;
 use timbre_kernel::catalog::{
-    Album, AlbumDetail, AlbumOrder, Artist, ArtistDetail, Catalog, CatalogSyncPage, Genre, Lyrics,
-    MediaSource, OpenedMedia, RandomTracksFilter, ScanStatus, SearchResults, SearchWindows, Track,
+    Album, AlbumDetail, AlbumOrder, Artist, ArtistDetail, Catalog, CatalogSyncPage, Genre,
+    KeyedTrack, Lyrics, MediaSource, OpenedMedia, RandomTracksFilter, ScanStatus, SearchResults,
+    SearchWindows, Track, TrackKey,
 };
 use timbre_kernel::{Ctx, Fallible, Page, PageRequest, SyncCursor, page::Window};
 
@@ -278,6 +279,33 @@ impl Catalog for Library {
         shared_db(ctx)?
             .get(ctx)?
             .read_transaction(|sql| crate::sync_read::sync_since(sql, cursor, limit))
+    }
+
+    fn tracks_by_key(
+        &self,
+        ctx: &Ctx,
+        key: TrackKey,
+        values: &[&str],
+    ) -> Fallible<Vec<KeyedTrack>> {
+        Window::check_limit(values.len())?;
+        if values.is_empty() {
+            return Ok(Vec::new());
+        }
+        shared_db(ctx)?
+            .get(ctx)?
+            .read(|sql| crate::keys::lookup(sql, key, values))
+    }
+
+    fn import_dir(&self, ctx: &Ctx) -> Fallible<Option<std::path::PathBuf>> {
+        let settings = self
+            .settings
+            .get()
+            .ok_or_else(|| LibraryFailure::NotConfigured.boxed())?;
+        crate::imports::dir(ctx, settings)
+    }
+
+    fn index_imported(&self, ctx: &Ctx, path: &std::path::Path) -> Fallible<Option<String>> {
+        crate::imports::index(ctx, &crate::state(ctx)?, path)
     }
 }
 

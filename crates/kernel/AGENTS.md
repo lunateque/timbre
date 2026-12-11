@@ -139,6 +139,24 @@ The built-in signals are:
   user, required permission.
 - `Played`, published by `activity` after every committed play submission:
   canonical user, track id and play timestamp.
+- `CatalogIndexed`, published by the catalog owner after a pass committed
+  new, changed or removed local tracks; `entities` recomputes strong-key
+  source links on it.
+
+## Ownership upgrade seams
+
+`Catalog::tracks_by_key` finds local tracks by a strong key (`TrackKey::Isrc`
+or `TrackKey::RecordingMbid`, values normalized with `catalog::normalize_key`);
+`Catalog::import_dir` and `Catalog::index_imported` expose the optional
+directory archived files are written to and index one such file. All three
+have defaults (no matches, no directory), so a catalog without them still
+works. `Entities::local_source` names the local track that wins effective
+delivery for a remote id (pinned link first), `Entities::set_local_link`
+applies a manual `LinkOverride` (`Pin`, `Reject`, `Reset`) that survives
+rescans, `Entities::record_alias` / `remove_alias` merge and split canonical
+entities per user, and `Entities::archive` copies an archivable byte source
+into the import directory and pins it. `EntitySnapshot::archivable` is the
+provider's per-item permission; it defaults to `false`.
 
 ## Failures
 

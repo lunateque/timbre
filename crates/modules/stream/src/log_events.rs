@@ -13,3 +13,11 @@ pub const LENGTH_MISMATCH: LogEvent = LogEvent::new("stream.length_mismatch");
 /// Emitted when a global or per-user concurrency permit cap refuses a stream or
 /// transcode request (`503 stream.overloaded`).
 pub const OVERLOADED: LogEvent = LogEvent::new("stream.overloaded");
+
+/// Emitted when a remote track id is served from the local file linked onto it
+/// (`track` is the requested id, `local` the catalog track that plays).
+pub const SOURCE_SUBSTITUTED: LogEvent = LogEvent::new("stream.source_substituted");
+
+/// Emitted when looking up a local link for a remote track failed; the remote
+/// source is used instead.
+pub const LOCAL_LINK_FAILED: LogEvent = LogEvent::new("stream.local_link_failed");

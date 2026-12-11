@@ -16,19 +16,21 @@ use timbre_kernel::catalog::{
     Album, AlbumDetail, AlbumOrder, Artist, ArtistDetail, Catalog, CatalogSyncPage, Genre, Lyrics,
     MediaSource, OpenedMedia, RandomTracksFilter, ScanStatus, SearchResults, SearchWindows, Track,
 };
-use timbre_kernel::entities::{Entities, SourceLinkUpsert};
-use timbre_kernel::entity::{
-    Entity, EntityKind, EntityRef, EntitySnapshot, EntitySyncPage, Resolved, Retention,
-    Unavailability,
-};
+use timbre_kernel::entities::Entities;
+use timbre_kernel::entity::Unavailability;
 use timbre_kernel::identity::UserName;
 use timbre_kernel::page::{Page, PageRequest};
 use timbre_kernel::playlists::{CreatePlaylist, Playlists, UpdatePlaylist};
 use timbre_kernel::testing::Shared;
 use timbre_kernel::{
-    BoxFuture, Ctx, Fallible, Format, IdScope, Kernel, LogFilter, Logger, Port, Registry,
-    Resources, SyncCursor, ThreadRuntime,
+    Ctx, Fallible, Format, IdScope, Kernel, LogFilter, Logger, Port, Registry, Resources,
+    SyncCursor, ThreadRuntime,
 };
+
+#[path = "support/fake_entities.rs"]
+mod fake_entities;
+
+use fake_entities::FakeEntities;
 
 #[derive(Default)]
 struct FakeCatalog {
@@ -109,92 +111,6 @@ impl Catalog for FakeCatalog {
         unreachable!()
     }
     fn sync_since(&self, _: &Ctx, _: SyncCursor, _: usize) -> Fallible<CatalogSyncPage> {
-        unreachable!()
-    }
-}
-
-#[derive(Default)]
-struct FakeEntities {
-    entries: Mutex<HashMap<(String, String), Resolved>>,
-}
-
-impl FakeEntities {
-    fn put(&self, user: &str, id: &str, duration_ms: u64, unavailable: Option<Unavailability>) {
-        let entity = Entity {
-            canonical_id: id.to_owned(),
-            kind: EntityKind::Track,
-            snapshot: EntitySnapshot {
-                title: id.to_owned(),
-                duration_ms: Some(duration_ms),
-                ..EntitySnapshot::default()
-            },
-            sources: Vec::new(),
-            seq: 1,
-        };
-        let resolved = match unavailable {
-            None => Resolved::Present(entity),
-            Some(reason) => Resolved::Unavailable { entity, reason },
-        };
-        self.entries
-            .lock()
-            .unwrap()
-            .insert((user.to_owned(), id.to_owned()), resolved);
-    }
-}
-
-impl Port for FakeEntities {}
-
-impl Entities for FakeEntities {
-    fn resolve_stored(
-        &self,
-        _: &Ctx,
-        user: &UserName,
-        kind: EntityKind,
-        ids: &[&str],
-    ) -> Fallible<Vec<Resolved>> {
-        let map = self.entries.lock().unwrap();
-        Ok(ids
-            .iter()
-            .map(|&id| {
-                map.get(&(user.as_str().to_owned(), id.to_owned()))
-                    .filter(|r| r.entity().is_some_and(|e| e.kind == kind))
-                    .cloned()
-                    .unwrap_or(Resolved::Unknown)
-            })
-            .collect())
-    }
-    fn sync_since(
-        &self,
-        _: &Ctx,
-        _: &UserName,
-        _: SyncCursor,
-        _: usize,
-    ) -> Fallible<EntitySyncPage> {
-        unreachable!()
-    }
-    fn materialize(
-        &self,
-        _: &Ctx,
-        _: &UserName,
-        _: Vec<EntityRef>,
-        _: Retention,
-    ) -> BoxFuture<Fallible<Vec<String>>> {
-        unreachable!()
-    }
-    fn upsert_source_link(&self, _: &Ctx, _: &SourceLinkUpsert<'_>) -> Fallible {
-        unreachable!()
-    }
-    fn record_alias(&self, _: &Ctx, _: &str, _: &str) -> Fallible {
-        unreachable!()
-    }
-    fn record_availability_check(
-        &self,
-        _: &Ctx,
-        _: &UserName,
-        _: &str,
-        _: bool,
-        _: Option<Unavailability>,
-    ) -> Fallible {
         unreachable!()
     }
 }

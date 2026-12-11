@@ -151,3 +151,11 @@ pub struct ProviderUnlinked {
 }
 
 impl Signal for ProviderUnlinked {}
+
+/// A catalog pass committed new, changed or removed local tracks. Subscribers
+/// that derive state from local tags (strong-key source links) reconcile on
+/// it; the publisher has released its write transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CatalogIndexed;
+
+impl Signal for CatalogIndexed {}

@@ -239,6 +239,9 @@ pub struct EntitySnapshot {
     pub provider_liked: Option<bool>,
     /// Extended provider metadata.
     pub meta: EntityMeta,
+    /// The source declared that the full original may be archived into the
+    /// local library (`POST /entities/{id}/archive`); `false` unless stated.
+    pub archivable: bool,
     /// Global monotonic revision counter of this snapshot.
     pub rev: u64,
 }

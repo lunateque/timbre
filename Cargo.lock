@@ -2030,6 +2030,7 @@ dependencies = [
  "timbre-edge-runtime",
  "timbre-edge-sqlite",
  "timbre-edge-subsonic",
+ "timbre-edge-tags",
  "timbre-edge-tls",
  "timbre-entities",
  "timbre-folders",

@@ -7,6 +7,7 @@ mod decide;
 mod direct;
 pub mod failures;
 mod ledger;
+mod local_link;
 pub mod log_events;
 mod permits;
 mod pull;
@@ -107,6 +108,9 @@ impl Media for StreamModule {
             if let Ok(parsed) = parse_track_ref(&track_id)
                 && !parsed.is_local()
             {
+                if let Some(asset) = open_linked(&ctx, &direct_pool, &track_id).await? {
+                    return Ok(asset);
+                }
                 return match remote::open_remote(
                     &ctx,
                     &direct_pool,
@@ -141,6 +145,9 @@ impl Media for StreamModule {
             if let Ok(parsed) = parse_track_ref(&track_id)
                 && !parsed.is_local()
             {
+                if let Some(asset) = open_linked(&ctx, &direct_pool, &track_id).await? {
+                    return Ok(OpenedStream::Asset(asset));
+                }
                 return remote::open_remote(&ctx, &direct_pool, parsed, track_id, offset).await;
             }
             Ok(OpenedStream::Asset(
@@ -159,6 +166,9 @@ impl Media for StreamModule {
             if let Ok(parsed) = parse_track_ref(&track_id)
                 && !parsed.is_local()
             {
+                if let Some(asset) = open_linked(&ctx, &direct_pool, &track_id).await? {
+                    return Ok(StreamProbe::Asset(asset));
+                }
                 return remote::head_remote(&ctx, parsed, track_id).await;
             }
             Ok(StreamProbe::Asset(
@@ -178,10 +188,15 @@ impl Media for StreamModule {
         });
 
         Box::pin(async move {
+            let mut req = req;
             if let Ok(parsed) = parse_track_ref(&req.track_id)
                 && !parsed.is_local()
             {
-                return Err(StreamFailure::RemoteTranscodeUnsupported.boxed());
+                let Some(local) = local_link::linked_local(&ctx, &req.track_id).await else {
+                    return Err(StreamFailure::RemoteTranscodeUnsupported.boxed());
+                };
+                local_link::note_substitution(&ctx, &req.track_id, &local);
+                req.track_id = local;
             }
             let (settings, direct_pool, transcode_pool) = configured?;
             let catalog = require_catalog(&ctx)?;
@@ -201,10 +216,15 @@ impl Media for StreamModule {
 
         Box::pin(async move {
             let settings = configured?;
+            let mut track_id = track_id;
             if let Ok(parsed) = parse_track_ref(&track_id)
                 && !parsed.is_local()
             {
-                return remote::decide_remote(&ctx, parsed).await;
+                let Some(local) = local_link::linked_local(&ctx, &track_id).await else {
+                    return remote::decide_remote(&ctx, parsed).await;
+                };
+                local_link::note_substitution(&ctx, &track_id, &local);
+                track_id = local;
             }
             let catalog = require_catalog(&ctx)?;
             let blocking_ctx = ctx.clone();
@@ -213,6 +233,25 @@ impl Media for StreamModule {
                 .await??;
             Ok(decide_source(&source, &caps, settings))
         })
+    }
+}
+
+/// Open the local file linked onto remote `track_id`, or `None` to stream remotely.
+async fn open_linked(
+    ctx: &Ctx,
+    direct_pool: &Arc<PermitPool>,
+    track_id: &str,
+) -> Fallible<Option<Box<dyn Asset>>> {
+    let Some(local) = local_link::linked_local(ctx, track_id).await else {
+        return Ok(None);
+    };
+    match open_local(ctx, direct_pool, local.clone()).await {
+        Ok(asset) => {
+            local_link::note_substitution(ctx, track_id, &local);
+            Ok(Some(asset))
+        }
+        Err(failure) if local_link::falls_back(&*failure) => Ok(None),
+        Err(failure) => Err(failure),
     }
 }
 

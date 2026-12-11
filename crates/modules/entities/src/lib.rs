@@ -2,9 +2,12 @@
 
 #![warn(missing_docs)]
 
+mod archive;
+mod autolink;
 mod config;
 pub mod failures;
 pub mod log_events;
+mod manual;
 mod service;
 mod store;
 mod sweep;
@@ -18,7 +21,7 @@ use crate::failures::EntitiesFailure;
 use crate::service::EntitiesService;
 use std::sync::Arc;
 use timbre_kernel::entities::Entities;
-use timbre_kernel::signals::{ProviderUnlinked, UserRemoved};
+use timbre_kernel::signals::{CatalogIndexed, ProviderUnlinked, UserRemoved};
 use timbre_kernel::{Ctx, Fallible, Port, Registry, log};
 
 trait EntitiesState: Port {
@@ -81,6 +84,14 @@ fn on_user_removed(ctx: &Ctx, signal: &UserRemoved) -> Fallible {
     Ok(())
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "signature is Handler<CatalogIndexed>"
+)]
+fn on_catalog_indexed(ctx: &Ctx, _: &CatalogIndexed) -> Fallible {
+    autolink::reconcile(ctx, None).map(|_| ())
+}
+
 /// Register the `entities` module, its SQLite migration, `Entities` port,
 /// unlink/user-removal handlers, and periodic sweep job.
 ///
@@ -91,10 +102,12 @@ pub fn register(registry: &mut Registry) -> Fallible {
     registry.config_check(configure);
     registry.migration("entities", 1, include_str!("schema.sql"))?;
     registry.migration("entities", 2, include_str!("meta.sql"))?;
+    registry.migration("entities", 3, include_str!("links.sql"))?;
     registry.provide::<dyn Entities>(service.clone())?;
     registry.provide::<dyn EntitiesState>(service)?;
     registry.on::<ProviderUnlinked>(on_provider_unlinked);
     registry.on::<UserRemoved>(on_user_removed);
+    registry.on::<CatalogIndexed>(on_catalog_indexed);
     registry.job(log_events::SWEEP, sweep::sweep_job)?;
     Ok(())
 }

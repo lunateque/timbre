@@ -15,6 +15,14 @@ pub const NOT_FOUND: FailureCode = FailureCode::new("entities.not_found");
 pub const NOT_SUPPORTED: FailureCode = FailureCode::new("entities.not_supported");
 /// `Providers` port is absent when attempting network materialization.
 pub const PROVIDERS_UNAVAILABLE: FailureCode = FailureCode::new("entities.providers_unavailable");
+/// No `Catalog` port can confirm a local track for a manual link.
+pub const CATALOG_UNAVAILABLE: FailureCode = FailureCode::new("entities.catalog_unavailable");
+/// The item's source does not allow archiving it (`403`).
+pub const ARCHIVE_FORBIDDEN: FailureCode = FailureCode::new("entities.archive_forbidden");
+/// Archiving is disabled because no library import directory is configured (`409`).
+pub const ARCHIVE_DISABLED: FailureCode = FailureCode::new("entities.archive_disabled");
+/// Downloading, writing or indexing the archived file failed (`502`).
+pub const ARCHIVE_FAILED: FailureCode = FailureCode::new("entities.archive_failed");
 /// Internal SQLite or serialization error inside `entities`.
 pub const INTERNAL: FailureCode = FailureCode::new("entities.internal");
 
@@ -33,6 +41,14 @@ pub enum EntitiesFailure {
     NotSupported(&'static str),
     /// `Providers` port is not registered.
     ProvidersUnavailable,
+    /// `Catalog` port is not registered.
+    CatalogUnavailable,
+    /// The source does not allow archiving this item.
+    ArchiveForbidden(&'static str),
+    /// No import directory is configured.
+    ArchiveDisabled,
+    /// The archive download, write or indexing failed.
+    ArchiveFailed(&'static str),
     /// Unexpected storage or internal error.
     Internal(String),
 }
@@ -51,8 +67,12 @@ impl fmt::Display for EntitiesFailure {
             Self::InvalidConfig(msg)
             | Self::InvalidInput(msg)
             | Self::NotFound(msg)
-            | Self::NotSupported(msg) => f.write_str(msg),
+            | Self::NotSupported(msg)
+            | Self::ArchiveForbidden(msg)
+            | Self::ArchiveFailed(msg) => f.write_str(msg),
+            Self::ArchiveDisabled => f.write_str("archiving is disabled"),
             Self::ProvidersUnavailable => f.write_str("providers service is not available"),
+            Self::CatalogUnavailable => f.write_str("catalog service is not available"),
             Self::Internal(reason) => write!(f, "entities internal error: {reason}"),
         }
     }
@@ -67,6 +87,10 @@ impl Failure for EntitiesFailure {
             Self::NotFound(_) => NOT_FOUND,
             Self::NotSupported(_) => NOT_SUPPORTED,
             Self::ProvidersUnavailable => PROVIDERS_UNAVAILABLE,
+            Self::CatalogUnavailable => CATALOG_UNAVAILABLE,
+            Self::ArchiveForbidden(_) => ARCHIVE_FORBIDDEN,
+            Self::ArchiveDisabled => ARCHIVE_DISABLED,
+            Self::ArchiveFailed(_) => ARCHIVE_FAILED,
             Self::Internal(_) => INTERNAL,
         }
     }
@@ -77,6 +101,10 @@ impl Failure for EntitiesFailure {
             Self::InvalidConfig(_) | Self::InvalidInput(_) => 400,
             Self::NotFound(_) => 404,
             Self::NotSupported(_) | Self::ProvidersUnavailable => 501,
+            Self::CatalogUnavailable => 503,
+            Self::ArchiveForbidden(_) => 403,
+            Self::ArchiveDisabled => 409,
+            Self::ArchiveFailed(_) => 502,
         }
     }
 
@@ -86,8 +114,14 @@ impl Failure for EntitiesFailure {
             Self::InvalidConfig(msg)
             | Self::InvalidInput(msg)
             | Self::NotFound(msg)
-            | Self::NotSupported(msg) => msg,
+            | Self::NotSupported(msg)
+            | Self::ArchiveForbidden(msg)
+            | Self::ArchiveFailed(msg) => msg,
+            Self::ArchiveDisabled => {
+                "Archiving is disabled: no library import directory is configured."
+            }
             Self::ProvidersUnavailable => "External providers service is not available.",
+            Self::CatalogUnavailable => "The local library is not available.",
             Self::Internal(_) => "Entity storage failed unexpectedly.",
         }
     }

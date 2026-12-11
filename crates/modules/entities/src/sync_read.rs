@@ -13,6 +13,7 @@ use timbre_kernel::{Ctx, Fallible, SyncCursor};
 enum RawChange {
     Item(Box<StoredEntity>),
     Tombstone(String),
+    Alias { from_id: String, to_id: String },
 }
 
 struct SelectedSync {
@@ -49,15 +50,13 @@ fn collect_changes(
 ) -> Fallible<Vec<(u64, RawChange)>> {
     let mut out = Vec::new();
     let mut stmt = sql
-        .prepare_cached(
-            "SELECT canonical_id, kind, seq, rev, title, artists_json, album_ref, album_name,
-                    duration_ms, isrc, art_id, explicit, track_number, disc_number, year,
-                    region, playable_formats_json, provider_liked, unavailable_code, meta_json
-             FROM entities_item
+        .prepare_cached(&format!(
+            "SELECT {} FROM entities_item
              WHERE user = ?1 AND seq > ?2 AND seq <= ?3
              ORDER BY seq ASC, canonical_id ASC
              LIMIT ?4",
-        )
+            store::ITEM_COLUMNS
+        ))
         .map_err(|e| sql_err(&e))?;
     let rows = stmt
         .query_map(params![user, after, ceiling, fetch], store::map_item_row)
@@ -68,6 +67,17 @@ fn collect_changes(
     }
     drop(stmt);
     for raw in raw_items {
+        if let Some(to_id) = raw.alias_to.clone() {
+            let seq = u64::try_from(raw.seq()).unwrap_or(0);
+            out.push((
+                seq,
+                RawChange::Alias {
+                    from_id: raw.canonical_id,
+                    to_id,
+                },
+            ));
+            continue;
+        }
         let links = store::load_links(sql, user, &raw.canonical_id)?;
         let hydrated = store::hydrate(raw, links)?;
         let seq = hydrated.entity.seq;
@@ -236,6 +246,11 @@ pub(crate) fn sync_since(
                 }
             }
             RawChange::Tombstone(id) => EntityChange::Tombstone { id, seq },
+            RawChange::Alias { from_id, to_id } => EntityChange::Alias {
+                from_id,
+                to_id,
+                seq,
+            },
         })
         .collect();
 

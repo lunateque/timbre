@@ -3,6 +3,7 @@
 //! two-strike availability, and sweep retention/grace/cap rules.
 
 mod fakes;
+mod links;
 
 use crate::config::{Settings, shared_db};
 use crate::store;

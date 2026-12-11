@@ -9,6 +9,7 @@ mod config;
 mod entities;
 pub mod failures;
 mod folders;
+mod links;
 pub mod log_events;
 mod playlists;
 mod profile;
@@ -68,6 +69,26 @@ const AUTHED_ROUTES: &[(Method, &str, RouteHandler)] = &[
     // Delta sync & federated entities.
     (Method::Get, "/api/v1/sync", sync::sync),
     (Method::Get, "/api/v1/entities", entities::batch),
+    (
+        Method::Post,
+        "/api/v1/entities/{id}/archive",
+        links::archive,
+    ),
+    (
+        Method::Put,
+        "/api/v1/entities/{id}/links/{track}",
+        links::pin,
+    ),
+    (
+        Method::Delete,
+        "/api/v1/entities/{id}/links/{track}",
+        links::reject,
+    ),
+    (
+        Method::Delete,
+        "/api/v1/entities/{id}/links/{track}/override",
+        links::reset,
+    ),
     // Browsing, search & scan.
     (Method::Get, "/api/v1/albums", browse::albums),
     (Method::Get, "/api/v1/albums/{id}", browse::album),

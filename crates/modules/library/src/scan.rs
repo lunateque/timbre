@@ -277,6 +277,7 @@ fn run_inner(
         let tree_changed =
             !tree.changed.is_empty() || !tree.removed.is_empty() || !tree.removed_roots.is_empty();
         db.write(|sql| { exec(sql, "UPDATE library_state SET tree_version=tree_version+?1,policy=?2,dirty=0 WHERE id=1", params![tree_changed, policy])?; Ok(()) })?;
+        ctx.publish(&timbre_kernel::signals::CatalogIndexed);
     }
     mark_unstable(db, &unstable)?;
     progress.finish(db, Some(observed.unreadable))?;

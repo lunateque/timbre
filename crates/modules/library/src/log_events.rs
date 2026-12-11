@@ -25,3 +25,5 @@ pub const WATCH_OVERFLOW: LogEvent = LogEvent::new("library.watch_overflow");
 pub const SCAN_FAILED: LogEvent = LogEvent::new("library.scan_failed");
 /// The scanned source no longer contains the requested artwork bytes.
 pub const ART_SOURCE_STALE: LogEvent = LogEvent::new("library.art_source_stale");
+/// A file written into the import directory was indexed on request.
+pub const IMPORTED: LogEvent = LogEvent::new("library.imported");

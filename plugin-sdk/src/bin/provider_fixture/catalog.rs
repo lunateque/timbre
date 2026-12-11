@@ -6,6 +6,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use timbre_provider_sdk::PluginError;
 
 pub(crate) const FIXTURE_TRACK_SIZE: u64 = 655_360;
+/// Real audio served for `arc1`, the one item that declares itself archivable,
+/// so an archived copy indexes like any local file.
+pub(crate) const ARCHIVE_AUDIO: &[u8] =
+    include_bytes!("../../../../crates/edge/tags/tests/fixtures/tone.flac");
 pub(crate) const DEFAULT_TIMED_BYTES: u64 = 65_536;
 pub(crate) const DEFAULT_CRASH_OFFSET: u64 = 32_768;
 
@@ -99,6 +103,14 @@ fn base_item(native: &str) -> Option<Value> {
             8,
             "timed",
         )),
+        "arc1" => {
+            let mut item = track_item("arc1", "Fixture Archivable Track", 1_000, 10, "bytes");
+            if let Some(map) = item.as_object_mut() {
+                map.insert("archivable".to_owned(), Value::Bool(true));
+                map.insert("playable_formats".to_owned(), json!(["flac"]));
+            }
+            Some(item)
+        }
         "al1" => Some(json!({
             "id": "fixture~al1", "native": "al1", "kind": "album", "title": "Fixture Album",
             "artists": [{"id": "fixture~ar1", "name": "Fixture Artist"}], "duration_ms": 630_000,
@@ -146,6 +158,15 @@ pub(crate) fn locate_track(params: &Value) -> Result<Value, PluginError> {
                 "mime": "audio/ogg",
                 "container": "ogg",
                 "codec": "vorbis"
+            }
+        })),
+        "arc1" => Ok(json!({
+            "proxied": {
+                "size": ARCHIVE_AUDIO.len(),
+                "format": "flac",
+                "mime": "audio/flac",
+                "container": "flac",
+                "codec": "flac"
             }
         })),
         "drm1" => Ok(json!({

@@ -52,6 +52,20 @@ fn items_are_account_scoped_unless_the_plugin_says_public() {
     assert_eq!(public.scope, SnapshotScope::Public);
 }
 
+#[test]
+fn only_an_explicit_true_marks_an_item_archivable() {
+    let unmarked = parse(json!({"native": "t1", "kind": "track", "title": "A"}));
+    let marked = parse(json!({"native": "t2", "kind": "track", "title": "B", "archivable": true}));
+    let sloppy = parse(json!({"native": "t3", "kind": "track", "title": "C", "archivable": "yes"}));
+    assert!(!unmarked.snapshot.archivable);
+    assert!(marked.snapshot.archivable);
+    assert!(!sloppy.snapshot.archivable);
+    assert_eq!(
+        sloppy.snapshot.meta.ext.as_deref(),
+        Some(r#"{"archivable":"yes"}"#)
+    );
+}
+
 fn rpc(status: u16, message: &str) -> String {
     PluginFailure::RpcError {
         remote_code: "x".to_owned(),

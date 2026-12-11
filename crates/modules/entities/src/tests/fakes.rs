@@ -91,6 +91,20 @@ impl StubProviders {
     }
 }
 
+impl StubProviders {
+    /// Make `sc~<native>` fetchable as a byte track carrying `isrc`.
+    pub(super) fn add_keyed(&self, native: &str, isrc: &str) {
+        let sc = ProviderId::parse("sc").expect("sc");
+        let mut item = mk_item(&sc, native, native, Delivery::Bytes);
+        item.snapshot.isrc = Some(isrc.to_owned());
+        item.snapshot.meta = EntityMeta::default();
+        self.fetchable
+            .lock()
+            .expect("lock")
+            .insert(format!("sc~{native}"), item);
+    }
+}
+
 pub(super) fn sample_meta() -> EntityMeta {
     EntityMeta {
         release_date: Some("2024-05-01".to_owned()),
@@ -324,6 +338,19 @@ pub(super) fn setup(
     Arc<StubProviders>,
     Arc<StubPlaylists>,
 ) {
+    setup_with(label, |_| {})
+}
+
+/// [`setup`] with extra registrations (for example a `Catalog`).
+pub(super) fn setup_with(
+    label: &str,
+    extra: impl FnOnce(&mut Registry),
+) -> (
+    TempDir,
+    Arc<timbre_kernel::Kernel>,
+    Arc<StubProviders>,
+    Arc<StubPlaylists>,
+) {
     let dir = TempDir::new(label);
     let providers = Arc::new(StubProviders::new());
     let playlists = Arc::new(StubPlaylists(Mutex::new(Vec::new())));
@@ -334,6 +361,7 @@ pub(super) fn setup(
         .expect("providers");
     reg.provide::<dyn Playlists>(Arc::clone(&playlists) as Arc<dyn Playlists>)
         .expect("playlists");
+    extra(&mut reg);
     let res = Resources::new()
         .with(Arc::new(SharedDatabase::new(
             dir.path().join("timbre.db"),

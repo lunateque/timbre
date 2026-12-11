@@ -12,7 +12,7 @@ use std::time::SystemTime;
 use timbre_edge_config::Config;
 use timbre_edge_sqlite::SharedDatabase;
 use timbre_kernel::activity::{Activity, ItemKind, SaveBookmark, SavePlayQueue, Scrobble};
-use timbre_kernel::entities::{Entities, SourceLinkUpsert};
+use timbre_kernel::entities::{Archived, Entities, LinkOverride, SourceLinkUpsert};
 use timbre_kernel::entity::{
     Entity, EntityKind, EntityRef, EntitySnapshot, EntitySyncPage, Resolved, Retention,
     Unavailability,
@@ -101,7 +101,23 @@ impl Entities for FakeEntities {
         unreachable!()
     }
 
-    fn record_alias(&self, _: &Ctx, _: &str, _: &str) -> Fallible {
+    fn record_alias(&self, _: &Ctx, _: &UserName, _: &str, _: &str) -> Fallible {
+        unreachable!()
+    }
+
+    fn remove_alias(&self, _: &Ctx, _: &UserName, _: &str) -> Fallible {
+        unreachable!()
+    }
+
+    fn archive(&self, _: &Ctx, _: &UserName, _: &str) -> BoxFuture<Fallible<Archived>> {
+        unreachable!()
+    }
+
+    fn local_source(&self, _: &Ctx, _: &UserName, _: &str) -> Fallible<Option<String>> {
+        Ok(None)
+    }
+
+    fn set_local_link(&self, _: &Ctx, _: &UserName, _: &str, _: &str, _: LinkOverride) -> Fallible {
         unreachable!()
     }
 

@@ -279,6 +279,7 @@ fn write_track(sql: &Connection, path: &Path, item: &Imported) -> Fallible<i64> 
         [track],
     )?;
     media::save_embedded_lyrics(sql, track, &item.tags.lyrics)?;
+    crate::keys::write(sql, track, fields)?;
     if let Some(detail) = &item.ambiguous {
         exec(
             sql,

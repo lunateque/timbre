@@ -34,6 +34,11 @@ All keys reject unknown fields (`deny_unknown_fields`) and are validated during
 
 - Provides `timbre_kernel::media::Media`.
 - Optionally reads `timbre_kernel::catalog::Catalog`; returns `503 stream.catalog_unavailable` when absent.
+- Optionally reads `timbre_kernel::entities::Entities`: a remote track id whose
+  canonical entity has a local source for the caller (`Entities::local_source`)
+  is opened, probed, decided and transcoded as that local file under the same
+  id, with full range support. A linked file that has vanished (`404`) falls
+  back to the remote source.
 
 ## Signals
 
@@ -44,6 +49,9 @@ None.
 - `stream.audio_served` (`AUDIO_SERVED`, info): emitted once per request on drop with `track`, `client` (clipped to 120 bytes), `mode` (`direct` | `transcode`), `codec`, `bitrate_kbps`, `outcome`, `range`, `bytes_handed`, `ttfb_ms`, `total_ms`, `end` (`done` | `aborted` | `error`), and optional `user` when authenticated.
 - `stream.length_mismatch` (`LENGTH_MISMATCH`, warn): emitted when a container header disagreed with decoded audio length and the exact-length transcode backstop padded or closed cleanly at the predicted budget (`track`, `codec`).
 - `stream.overloaded` (`OVERLOADED`, warn): emitted when a concurrency permit cap refused a request (`pool`, `scope`, `limit`, optional `user`).
+
+- `stream.source_substituted` (`SOURCE_SUBSTITUTED`, info): a remote id is served from its linked local file (`track`, `local`).
+- `stream.local_link_failed` (`LOCAL_LINK_FAILED`, warn): the local link lookup failed and the remote source was used (`track`, `code`).
 
 ## Failures
 

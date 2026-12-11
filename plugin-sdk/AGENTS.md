@@ -29,7 +29,9 @@ frames.
 `lyrics::parse_lrc` turns LRC text into the `lines` of a `lyrics` response.
 `provider-fixture` answers every optional operation (`lyrics`, `album`,
 `artist`, `related`, `station`, `library.write`, typed `collections`) and
-sends the extended item metadata; `TIMBRE_FIXTURE_LEGACY` limits it to the
+sends the extended item metadata; Its `arc1` track is the one item marked `archivable`; it reads as the real
+FLAC from `crates/edge/tags/tests/fixtures/tone.flac` so an archived copy
+indexes. `TIMBRE_FIXTURE_LEGACY` limits it to the
 original six capabilities and `TIMBRE_FIXTURE_ACCOUNT_OPTIONAL` sets
 `account_optional` in its `HELLO`.
 
