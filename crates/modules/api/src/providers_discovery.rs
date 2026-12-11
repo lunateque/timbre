@@ -31,7 +31,7 @@ fn provider_param(req: &Request) -> Result<ProviderId, ApiError> {
         .map_err(|_| ApiError::invalid_param("Invalid provider identifier."))
 }
 
-/// Accept either a full wire id (`soundcloud~t.1`) of `provider` or its bare native id.
+/// Accept either a full wire id (`demo~t.1`) of `provider` or its bare native id.
 pub(crate) fn remote_ref(
     provider: &ProviderId,
     raw: &str,
