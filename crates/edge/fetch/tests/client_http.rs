@@ -300,3 +300,41 @@ async fn localhost_falls_back_across_dns_records_to_ipv4_listener() {
     assert_eq!(resp.status, 200);
     assert_eq!(resp.bytes, b"dual-ok");
 }
+
+#[tokio::test]
+async fn any_public_host_skips_the_allowlist_but_not_the_address_checks() {
+    let addr = common::spawn_http_server(|_req| async move {
+        common::bytes_response(200, Bytes::from_static(b"station"))
+    })
+    .await;
+    let (ctx, _logs) = common::test_ctx();
+    let url = format!("http://{addr}/live");
+
+    let mut listed_only = common::loopback_policy(&[addr.port()]);
+    listed_only.fetch_hosts = Vec::new();
+    let err = Fetcher::new(listed_only.clone())
+        .expect("fetcher")
+        .fetch_bytes(&ctx, FetchRequest::get(url.clone()))
+        .await
+        .err()
+        .expect("an empty allowlist refuses the host");
+    assert_eq!(err.code(), HOST_FORBIDDEN);
+
+    let mut open = listed_only;
+    open.any_public_host = true;
+    let fetcher = Fetcher::new(open.clone()).expect("fetcher");
+    let body = fetcher
+        .fetch_bytes(&ctx, FetchRequest::get(url))
+        .await
+        .expect("any host is accepted");
+    assert_eq!(body.bytes, b"station");
+
+    open.allow_loopback_for_tests = false;
+    let err = Fetcher::new(open)
+        .expect("fetcher")
+        .fetch_bytes(&ctx, FetchRequest::get(format!("http://{addr}/live")))
+        .await
+        .err()
+        .expect("loopback stays forbidden");
+    assert_eq!(err.code(), ADDRESS_FORBIDDEN);
+}

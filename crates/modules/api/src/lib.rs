@@ -15,6 +15,7 @@ mod playlists;
 mod profile;
 mod providers;
 mod providers_discovery;
+mod radio;
 mod stream;
 mod support;
 mod sync;
@@ -187,6 +188,22 @@ const AUTHED_ROUTES: &[(Method, &str, RouteHandler)] = &[
     (Method::Get, "/api/v1/playlists/{id}", playlists::get),
     (Method::Patch, "/api/v1/playlists/{id}", playlists::update),
     (Method::Delete, "/api/v1/playlists/{id}", playlists::delete),
+    // Internet radio.
+    (Method::Get, "/api/v1/radio/stations", radio::list),
+    (Method::Post, "/api/v1/radio/stations", radio::create),
+    (Method::Get, "/api/v1/radio/stations/{id}", radio::get),
+    (Method::Put, "/api/v1/radio/stations/{id}", radio::update),
+    (Method::Delete, "/api/v1/radio/stations/{id}", radio::delete),
+    (
+        Method::Get,
+        "/api/v1/radio/stations/{id}/stream",
+        radio::stream,
+    ),
+    (
+        Method::Get,
+        "/api/v1/radio/stations/{id}/now-playing",
+        radio::now_playing,
+    ),
     // External music providers.
     (Method::Get, "/api/v1/providers", providers::list),
     (

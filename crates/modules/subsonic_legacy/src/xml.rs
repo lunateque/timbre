@@ -319,6 +319,9 @@ fn write_payload(w: &mut XmlWriter, payload: &Payload) {
         Payload::Users(users) => xml_ops::write_users(w, users),
         Payload::ScanStatus(status) => write_scan_status(w, status),
         Payload::TranscodeDecision(decision) => xml_ops::write_transcode_decision(w, decision),
+        Payload::InternetRadioStations(stations) => {
+            xml_ops::write_internet_radio_stations(w, stations);
+        }
     }
 }
 

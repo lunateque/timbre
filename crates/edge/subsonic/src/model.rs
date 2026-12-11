@@ -167,4 +167,6 @@ pub enum Payload {
     ScanStatus(ScanStatusWire),
     /// `getTranscodeDecision`.
     TranscodeDecision(TranscodeDecisionWire),
+    /// `getInternetRadioStations`.
+    InternetRadioStations(InternetRadioStationsWire),
 }

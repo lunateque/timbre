@@ -59,8 +59,8 @@ audit line and signal through `Ctx::deny_permission`.
 ## Ports
 
 `Catalog`, `Artwork`, `Entities`, `Providers`, `RemoteArtwork`, `LibraryTree`,
-`Folders`, `Directory`, `DeviceControl`, `Activity`, `Playlists` and `Media`
-describe the music catalog (including containment-verified `Catalog::open_media`,
+`Folders`, `Directory`, `DeviceControl`, `Activity`, `Playlists`, `Radio` and
+`Media` describe the music catalog (including containment-verified `Catalog::open_media`,
 `Track.container`, `Track.codec`, `Track.validator`, and keyset delta sync
 `Catalog::sync_since`), local art, canonical federated entities (`Entities`:
 synchronous SQLite `resolve_stored` and per-user `sync_since`, async
@@ -74,7 +74,9 @@ fail-closed device revocation (`DeviceControl::revoke_device`), per-user
 listening activity (including idempotent `Scrobble.op_id` and
 `Activity::sync_since`, which filters `play_queue` live tracks to match
 `Activity::play_queue`), user-owned playlists (including
-`UpdatePlaylist.expected_updated_at` and `Playlists::sync_since`) and
+`UpdatePlaylist.expected_updated_at` and `Playlists::sync_since`), internet
+radio stations with one shared upstream per station (`Radio::listen`,
+`Radio::now_playing`) and
 protocol-agnostic audio delivery/transcoding (`TargetCodec::parse`,
 `Transcoded.actual_start`) respectively. All three `sync_since` methods accept
 a `SyncCursor` (`Bootstrap { after_seq, snapshot_seq }` for tombstone-free

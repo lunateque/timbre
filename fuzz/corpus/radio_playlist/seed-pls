@@ -1,0 +1,6 @@
+[playlist]
+NumberOfEntries=2
+File2=http://b.example:8000/live
+file1=https://a.example/stream
+Title1=A
+Version=2

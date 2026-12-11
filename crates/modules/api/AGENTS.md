@@ -5,7 +5,7 @@
 Thin, removable native HTTP/JSON API module serving `/api/v1/...`. Owns no
 tables, migrations, or business logic: every route translates HTTP requests and
 JSON payloads directly against kernel ports (`Catalog`, `Media`, `Artwork`,
-`Folders`, `Playlists`, `Activity`, `Directory`, `DeviceControl`) using
+`Folders`, `Playlists`, `Activity`, `Directory`, `DeviceControl`, `Radio`) using
 `timbre-edge-api` and `timbre-edge-byteserve` (including shared RFC 9110
 `If-None-Match` evaluation, multi-track `pl-<id>` artwork lookahead, strict
 `SyncCursor` bootstrap/delta pagination, and conservative `/decision`
@@ -16,7 +16,9 @@ explicit `StreamFormat::Raw` and forced `StreamFormat::Transcode` overrides
 ## Ports
 
 Consumes optional kernel ports `Catalog`, `Media`, `Artwork`, `Folders`,
-`Playlists`, `Activity`, `Directory`, `DeviceControl`, and `Entities`. Every endpoint
+`Playlists`, `Activity`, `Directory`, `DeviceControl`, `Entities` and `Radio`
+(`/api/v1/radio/stations` CRUD, `/{id}/stream` serving live audio without
+a length or ranges, and `/{id}/now-playing`). Every endpoint
 tolerates absent ports by answering `501 api.unavailable` in the JSON error
 envelope, and `GET /api/v1/capabilities` dynamically reports registered auth
 modes and modules.

@@ -4,9 +4,9 @@
 use crate::xml::XmlWriter;
 use crate::xml_items;
 use timbre_edge_subsonic::model::{
-    BookmarkWire, BookmarksWire, LyricsListWire, PlayQueueByIndexWire, PlayQueueWire,
-    PlaylistSummaryWire, PlaylistWire, PlaylistsWire, StreamDetailsWire, TranscodeDecisionWire,
-    UserWire, UsersWire,
+    BookmarkWire, BookmarksWire, InternetRadioStationWire, InternetRadioStationsWire,
+    LyricsListWire, PlayQueueByIndexWire, PlayQueueWire, PlaylistSummaryWire, PlaylistWire,
+    PlaylistsWire, StreamDetailsWire, TranscodeDecisionWire, UserWire, UsersWire,
 };
 use timbre_edge_subsonic::model_media::{LyricsLineWire, LyricsWire, StructuredLyricsWire};
 
@@ -268,4 +268,29 @@ fn write_stream_details(w: &mut XmlWriter, tag: &str, details: &StreamDetailsWir
     w.attr_opt_num("audioSamplerate", *audio_samplerate);
     w.attr_opt_num("audioBitdepth", *audio_bitdepth);
     w.empty();
+}
+
+pub(crate) fn write_internet_radio_stations(
+    w: &mut XmlWriter,
+    InternetRadioStationsWire {
+        internet_radio_station,
+    }: &InternetRadioStationsWire,
+) {
+    w.start("internetRadioStations");
+    w.open();
+    for InternetRadioStationWire {
+        id,
+        name,
+        stream_url,
+        home_page_url,
+    } in internet_radio_station
+    {
+        w.start("internetRadioStation");
+        w.attr("id", id);
+        w.attr("name", name);
+        w.attr("streamUrl", stream_url);
+        w.attr_opt("homePageUrl", home_page_url.as_deref());
+        w.empty();
+    }
+    w.end("internetRadioStations");
 }

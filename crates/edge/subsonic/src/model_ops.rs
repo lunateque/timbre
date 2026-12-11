@@ -251,3 +251,26 @@ pub struct StreamDetailsWire {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_bitdepth: Option<u8>,
 }
+
+/// `internetRadioStations` wrapper.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InternetRadioStationsWire {
+    /// Every station, ordered by name.
+    pub internet_radio_station: Vec<InternetRadioStationWire>,
+}
+
+/// One internet radio station.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InternetRadioStationWire {
+    /// Opaque station id.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Upstream stream URL.
+    pub stream_url: String,
+    /// Optional homepage URL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub home_page_url: Option<String>,
+}

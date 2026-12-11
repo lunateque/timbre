@@ -2039,6 +2039,7 @@ dependencies = [
  "timbre-library",
  "timbre-playlists",
  "timbre-providers",
+ "timbre-radio",
  "timbre-stream",
  "timbre-subsonic",
  "timbre-subsonic_legacy",
@@ -2341,6 +2342,17 @@ dependencies = [
  "timbre-edge-image",
  "timbre-edge-plugin",
  "timbre-edge-runtime",
+ "timbre-edge-sqlite",
+ "timbre-kernel",
+]
+
+[[package]]
+name = "timbre-radio"
+version = "0.0.0"
+dependencies = [
+ "timbre-edge-config",
+ "timbre-edge-crypto",
+ "timbre-edge-fetch",
  "timbre-edge-sqlite",
  "timbre-kernel",
 ]

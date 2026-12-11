@@ -57,6 +57,7 @@ pub mod page;
 pub mod playlists;
 mod port;
 pub mod providers;
+pub mod radio;
 mod registry;
 mod resources;
 pub mod route;

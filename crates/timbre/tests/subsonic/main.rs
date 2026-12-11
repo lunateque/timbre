@@ -18,6 +18,7 @@ use timbre_kernel::folders::Folders;
 use timbre_kernel::http::Method;
 use timbre_kernel::media::Media;
 use timbre_kernel::playlists::Playlists;
+use timbre_kernel::radio::Radio;
 
 #[test]
 #[expect(
@@ -99,6 +100,21 @@ fn full_stack_opensubsonic_and_removability_tolerance() {
         stack.authed_json("/rest/getUser", &[])["subsonic-response"]["user"]["adminRole"],
         true
     );
+
+    // Internet radio answers like a server without radio once `radio` is removed.
+    let stations = stack.authed_json("/rest/getInternetRadioStations", &[]);
+    if ctx.ports().get::<dyn Radio>().is_some() {
+        assert_eq!(
+            stations["subsonic-response"]["internetRadioStations"]["internetRadioStation"],
+            timbre_edge_subsonic::serde_json::json!([])
+        );
+    } else {
+        assert_eq!(stations["subsonic-response"]["error"]["code"], 0);
+        assert_eq!(
+            stations["subsonic-response"]["error"]["message"],
+            "not available on this server"
+        );
+    }
 
     // Tolerance when `subsonic_legacy` is absent vs present.
     checks::check_legacy(&stack, key, has_legacy, has_catalog);

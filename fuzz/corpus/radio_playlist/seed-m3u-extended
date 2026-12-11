@@ -1,0 +1,5 @@
+﻿#EXTM3U
+#EXTINF:-1,Station
+/local/path.mp3
+http://a.example/live
+https://b.example/live?sid=1

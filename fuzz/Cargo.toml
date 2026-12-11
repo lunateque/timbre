@@ -44,6 +44,7 @@ timbre-edge-tags = { path = "../crates/edge/tags", features = ["fuzzing"] }
 timbre-edge-tls = { path = "../crates/edge/tls", default-features = false, features = ["graviola", "fuzzing"] }
 timbre-kernel = { path = "../crates/kernel" }
 timbre-library = { path = "../crates/modules/library", features = ["fuzzing"] }
+timbre-radio = { path = "../crates/modules/radio", features = ["fuzzing"] }
 timbre-subsonic_legacy = { path = "../crates/modules/subsonic_legacy", features = ["fuzzing"] }
 
 # Each target is one parser family; a crash names the family it reached.
@@ -194,6 +195,22 @@ bench = false
 [[bin]]
 name = "hls_m3u8"
 path = "fuzz_targets/hls_m3u8.rs"
+required-features = ["fuzz-targets"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "icy_deinterleave"
+path = "fuzz_targets/icy_deinterleave.rs"
+required-features = ["fuzz-targets"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "radio_playlist"
+path = "fuzz_targets/radio_playlist.rs"
 required-features = ["fuzz-targets"]
 test = false
 doc = false

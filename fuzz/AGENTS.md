@@ -10,8 +10,9 @@ bounded image thumbnails, enhanced LRC lyrics, RFC 9110 byte ranges and
 conditionals (`range_parse`, `http_cond`), the Ogg Opus muxer
 (`ogg_mux_roundtrip`), the polyphase resampler (`resampler_invariance`),
 Subsonic wire/credential parsing (`subsonic_params`), legacy Subsonic XML
-escaping (`subsonic_xml`), and X.509 DER validity / PEM / ACME input checks
-(`x509_validity`). Each target drives
+escaping (`subsonic_xml`), X.509 DER validity / PEM / ACME input checks
+(`x509_validity`), and internet radio ICY metadata deinterleaving and PLS/M3U
+station playlists (`icy_deinterleave`, `radio_playlist`). Each target drives
 the shipped parser (no copies: a parser change cannot silently leave the fuzzing
 behind) and keeps the benchmark's invariant style: round trips and
 differential checks that re-derive the answer from the documented contract
@@ -38,7 +39,8 @@ this is test code and asserts freely.
 ## Ports
 
 None: the harness directly drives the kernel, edge crates, `auth`'s API key
-parser, `library`'s LRC parser, and `subsonic_legacy`'s XML serializer. Only
+parser, `library`'s LRC parser, `radio`'s ICY and playlist parsers, and `subsonic_legacy`'s XML
+serializer. Only
 fuzzing may know concrete modules.
 
 ## Signals

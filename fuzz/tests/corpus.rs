@@ -152,3 +152,13 @@ fn provider_frame_seeds_hold_their_invariants() {
 fn hls_m3u8_seeds_hold_their_invariants() {
     replay("hls_m3u8", timbre_fuzz::hls_m3u8);
 }
+
+#[test]
+fn icy_deinterleave_seeds_hold_their_invariants() {
+    replay("icy_deinterleave", timbre_fuzz::icy_deinterleave);
+}
+
+#[test]
+fn radio_playlist_seeds_hold_their_invariants() {
+    replay("radio_playlist", timbre_fuzz::radio_playlist);
+}

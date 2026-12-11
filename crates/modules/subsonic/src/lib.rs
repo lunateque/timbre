@@ -15,6 +15,7 @@ mod lyrics;
 mod media;
 mod playlists;
 mod profile;
+mod radio;
 mod search;
 mod support;
 mod system;
@@ -233,6 +234,27 @@ const STANDARD_ROUTES: &[(&str, &str, RouteHandler)] = &[
         "/rest/deletePlaylist",
         "/rest/deletePlaylist.view",
         playlists::delete_playlist,
+    ),
+    // Internet radio.
+    (
+        "/rest/getInternetRadioStations",
+        "/rest/getInternetRadioStations.view",
+        radio::get_internet_radio_stations,
+    ),
+    (
+        "/rest/createInternetRadioStation",
+        "/rest/createInternetRadioStation.view",
+        radio::create_internet_radio_station,
+    ),
+    (
+        "/rest/updateInternetRadioStation",
+        "/rest/updateInternetRadioStation.view",
+        radio::update_internet_radio_station,
+    ),
+    (
+        "/rest/deleteInternetRadioStation",
+        "/rest/deleteInternetRadioStation.view",
+        radio::delete_internet_radio_station,
     ),
     // Lyrics.
     (

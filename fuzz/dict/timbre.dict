@@ -54,3 +54,13 @@
 "\x0a"
 "\x0d\x0a"
 "\x09"
+# Internet radio ICY metadata and station playlists.
+"StreamTitle='"
+"';"
+"StreamUrl='"
+"[playlist]"
+"File1="
+"#EXTM3U"
+"#EXT-X-"
+"http://"
+"https://"

@@ -17,6 +17,7 @@ use timbre_kernel::{Fallible, Registry};
         feature = "library",
         feature = "playlists",
         feature = "providers",
+        feature = "radio",
         feature = "stream",
         feature = "subsonic",
         feature = "subsonic_legacy"
@@ -50,6 +51,8 @@ pub(crate) fn registry() -> Fallible<Registry> {
     let registry = registry.module("playlists", timbre_playlists::register)?;
     #[cfg(feature = "providers")]
     let registry = registry.module("providers", timbre_providers::register)?;
+    #[cfg(feature = "radio")]
+    let registry = registry.module("radio", timbre_radio::register)?;
     #[cfg(feature = "stream")]
     let registry = registry.module("stream", timbre_stream::register)?;
     #[cfg(feature = "subsonic")]

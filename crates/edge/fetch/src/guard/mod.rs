@@ -37,8 +37,14 @@ pub struct FetchPolicy {
     /// Fail-closed host allowlist: exact host (`cdn.example.com`) or leading
     /// wildcard suffix (`*.example.com`, matching subdomains only). Matched
     /// case-insensitively with trailing dots stripped. An empty allowlist
-    /// denies all outbound fetches.
+    /// denies all outbound fetches unless `any_public_host` is set.
     pub fetch_hosts: Vec<String>,
+    /// Skip the `fetch_hosts` allowlist on direct (unproxied) fetches and
+    /// accept any host, while still refusing every non-global address, port
+    /// and scheme the rest of the policy forbids (default: `false`). Meant for
+    /// admin-curated URLs such as internet radio stations, whose upstreams and
+    /// redirect targets cannot be listed ahead of time.
+    pub any_public_host: bool,
     /// Optional admin-configured outbound proxy (`http://` CONNECT or
     /// `socks5h://` remote DNS), stored inside [`Secret`] so proxy credentials
     /// never leak into logs or `Debug` output.
@@ -73,6 +79,7 @@ impl Default for FetchPolicy {
         Self {
             allow_http: false,
             fetch_hosts: Vec::new(),
+            any_public_host: false,
             proxy_url: None,
             max_redirects: DEFAULT_MAX_REDIRECTS,
             max_bytes: DEFAULT_MAX_BYTES,
@@ -237,7 +244,8 @@ fn validate_url_policy(ctx: &Ctx, url: &ParsedUrl, policy: &FetchPolicy) -> Fall
         .boxed());
     }
 
-    if !host_allowed(&host_label, &policy.fetch_hosts) {
+    let open_to_any = policy.any_public_host && policy.proxy_url.is_none();
+    if !open_to_any && !host_allowed(&host_label, &policy.fetch_hosts) {
         log!(
             ctx,
             warn,

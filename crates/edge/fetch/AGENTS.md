@@ -8,7 +8,9 @@ parser/streamer for Timbre remote providers, artwork fetching and internet radio
 - Enforces HTTPS-only by default (`FetchPolicy::allow_http` defaults to `false`),
   strict destination port allowlisting (`443`, plus `80` when HTTP is enabled and
   any explicitly listed `allowed_ports`), and optional exact / `*.domain.tld`
-  host allowlisting (`fetch_hosts`).
+  host allowlisting (`fetch_hosts`). `any_public_host` waives the allowlist on
+  direct fetches for admin-curated URLs (internet radio) and keeps every
+  address, port and scheme check.
 - Rejects all non-global IPv4 and IPv6 ranges (RFC 1918, loopback, link-local,
   cloud metadata `169.254.169.254`, CGNAT, ULA, multicast, reserved/broadcast,
   IPv4-mapped `::ffff:0:0/96` unwrapped, NAT64 `64:ff9b::/96` unwrapped).

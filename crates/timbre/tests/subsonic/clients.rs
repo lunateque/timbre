@@ -27,6 +27,7 @@ use timbre_kernel::folders::Folders;
 use timbre_kernel::http::Method;
 use timbre_kernel::media::Media;
 use timbre_kernel::playlists::Playlists;
+use timbre_kernel::radio::Radio;
 
 const TRACES: [&str; 3] = [
     include_str!("clients/tempus.jsonl"),
@@ -80,6 +81,7 @@ fn recorded_client_sessions_replay() {
         learned: HashMap::new(),
         sizes: HashMap::new(),
         failures: Vec::new(),
+        radio: ctx.ports().get::<dyn Radio>().is_some(),
     };
     for trace in TRACES {
         replay.run(trace);
@@ -100,6 +102,7 @@ struct Replay<'a> {
     /// Full byte length of each streamed track id, for scaling recorded ranges.
     sizes: HashMap<String, usize>,
     failures: Vec<String>,
+    radio: bool,
 }
 
 impl Replay<'_> {
@@ -223,7 +226,13 @@ impl Replay<'_> {
         for (label, value) in seen.labels {
             self.learned.entry(label).or_insert(value);
         }
-        if seen.code != step["code"].as_u64() {
+        // The recording stand answered "not available"; the module lists stations.
+        let radio_listing = self.radio && path.starts_with("/rest/getInternetRadioStations");
+        let want_code = step["code"].as_u64().filter(|_| !radio_listing);
+        if radio_listing && !seen.shape.contains("internetRadioStations") {
+            return Err("no internetRadioStations".to_owned());
+        }
+        if seen.code != want_code {
             return Err(format!(
                 "error code {:?}, recorded {}",
                 seen.code, step["code"]

@@ -3,7 +3,7 @@
 ## Purpose
 
 Modern OpenSubsonic API adapter exposing Timbre's domain ports (`Catalog`,
-`Artwork`, `Folders`, `Directory`, `Activity`, `Playlists`, `Media`) over
+`Artwork`, `Folders`, `Directory`, `Activity`, `Playlists`, `Media`, `Radio`) over
 `/rest/<method>` and `/rest/<method>.view` (`GET`, `POST`, plus `HEAD` for
 media endpoints). Owns no persistent data: every response is translated on
 the fly from ports and rendered through `edge/subsonic` (JSON directly, or
@@ -12,8 +12,12 @@ XML via the optional `SubsonicXml` port when `subsonic_legacy` is present).
 ## Ports
 
 Consumes `Catalog`, `Artwork`, `Folders`, `Directory`, `Activity`, `Playlists`,
-`Media`, and optional `SubsonicXml`. Tolerates any absent port per the phase 1
-tolerance table.
+`Media`, `Radio`, and optional `SubsonicXml`. Tolerates any absent port per the
+phase 1 tolerance table; without `Radio` the four internet radio endpoints
+answer error `0` "not available on this server". `streamUrl` in
+`getInternetRadioStations` is the station's own upstream URL, as the spec
+expects clients to play it directly; creating, changing and deleting a
+station needs `radio.manage` (error `50` otherwise).
 
 ## Config (`[subsonic]`)
 

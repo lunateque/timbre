@@ -16,6 +16,7 @@ use timbre_kernel::http::{Request, Response};
 use timbre_kernel::media::Media;
 use timbre_kernel::playlists::Playlists;
 use timbre_kernel::providers::{Providers, RemoteArtwork};
+use timbre_kernel::radio::Radio;
 use timbre_kernel::{BoxFuture, Ctx, Fallible, MAX_PAGE_LIMIT};
 
 /// `GET /api/v1/capabilities` (public).
@@ -67,6 +68,9 @@ pub(crate) fn capabilities(ctx: Ctx, _req: Request) -> BoxFuture<Fallible<Respon
         }
         if ports.get::<dyn Entities>().is_some() {
             modules.push("entities");
+        }
+        if ports.get::<dyn Radio>().is_some() {
+            modules.push("radio");
         }
 
         let transcode_codecs = if has_media {
