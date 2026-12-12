@@ -61,7 +61,7 @@ where
     }
 }
 
-fn attempt_deadline(deadline: Instant, budget: Duration) -> Instant {
+pub(super) fn attempt_deadline(deadline: Instant, budget: Duration) -> Instant {
     let now = Instant::now();
     if deadline.saturating_duration_since(now) < budget.saturating_mul(2) {
         return deadline;

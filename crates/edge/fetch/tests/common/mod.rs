@@ -9,6 +9,7 @@ use hyper_util::rt::TokioIo;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use timbre_edge_fetch::FetchPolicy;
 use timbre_kernel::testing::{Shared, fixed};
@@ -48,8 +49,17 @@ pub(crate) fn loopback_policy(ports: &[u16]) -> FetchPolicy {
 }
 
 /// Spawn a local HTTP/1.1 test server on an ephemeral loopback port.
-#[expect(clippy::expect_used, reason = "test harness setup")]
 pub(crate) async fn spawn_http_server<F, Fut>(handler: F) -> SocketAddr
+where
+    F: Fn(http::Request<Incoming>) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = http::Response<Full<Bytes>>> + Send + 'static,
+{
+    spawn_counted_http_server(handler).await.0
+}
+
+/// [`spawn_http_server`] that also counts accepted connections.
+#[expect(clippy::expect_used, reason = "test harness setup")]
+pub(crate) async fn spawn_counted_http_server<F, Fut>(handler: F) -> (SocketAddr, Arc<AtomicUsize>)
 where
     F: Fn(http::Request<Incoming>) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = http::Response<Full<Bytes>>> + Send + 'static,
@@ -59,9 +69,12 @@ where
         .expect("bind loopback listener");
     let addr = listener.local_addr().expect("listener local_addr");
     let handler = Arc::new(handler);
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&accepted);
 
     tokio::spawn(async move {
         while let Ok((stream, _peer)) = listener.accept().await {
+            counter.fetch_add(1, Ordering::SeqCst);
             let handler = Arc::clone(&handler);
             tokio::spawn(async move {
                 let io = TokioIo::new(stream);
@@ -74,7 +87,7 @@ where
         }
     });
 
-    addr
+    (addr, accepted)
 }
 
 /// Build a plain `Full<Bytes>` response with status and body bytes.

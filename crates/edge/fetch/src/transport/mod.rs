@@ -6,6 +6,8 @@
 //! re-resolve DNS and bypass the SSRF guard.
 
 mod attempt;
+mod conn;
+mod pool;
 pub(crate) mod proxy;
 pub(crate) mod proxy_parse;
 
@@ -14,17 +16,14 @@ pub(crate) use proxy_parse::ProxyConfig;
 pub use proxy_parse::validate_proxy_url;
 
 use attempt::{HANDSHAKE_ATTEMPT, open_pinned, open_stream};
+use conn::SendError;
+use pool::PoolKey;
 
 use crate::failures::FetchFailure;
 use crate::url::{ParsedHost, ParsedUrl, Scheme};
-use bytes::Bytes;
-use http::header::{
-    ACCEPT_ENCODING, CONNECTION, HOST, HeaderName, HeaderValue, IF_RANGE, RANGE, USER_AGENT,
-};
-use http::{Method, Request};
-use http_body_util::Empty;
+use http::Method;
+use http::header::{HeaderName, HeaderValue};
 use hyper::body::Incoming;
-use hyper_util::rt::TokioIo;
 use rustls::crypto::aws_lc_rs;
 use rustls::{ClientConfig, RootCertStore};
 use rustls_pki_types::ServerName;
@@ -40,8 +39,6 @@ use tokio::net::TcpStream;
 use tokio::time::{Instant, timeout_at};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
-
-const DEFAULT_USER_AGENT: &str = "timbre-fetch/0.1";
 
 /// Build the shared `tokio-rustls` client connector using `webpki-roots` and
 /// the `aws-lc-rs` crypto provider.
@@ -60,13 +57,29 @@ pub(crate) fn build_tls_connector() -> Fallible<TlsConnector> {
         })?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(TlsConnector::from(Arc::new(config)))
 }
 
 enum TransportStream {
     Plain(TcpStream),
     Tls(Box<TlsStream<TcpStream>>),
+}
+
+impl TransportStream {
+    fn negotiated_h2(&self) -> bool {
+        match self {
+            Self::Plain(_) => false,
+            Self::Tls(stream) => stream.get_ref().1.alpn_protocol() == Some(b"h2"),
+        }
+    }
+
+    fn peer_addr(&self) -> Option<SocketAddr> {
+        match self {
+            Self::Plain(stream) => stream.peer_addr().ok(),
+            Self::Tls(stream) => stream.get_ref().0.peer_addr().ok(),
+        }
+    }
 }
 
 impl AsyncRead for TransportStream {
@@ -120,19 +133,77 @@ pub(crate) struct SendParams<'a> {
     pub(crate) deadline: Instant,
 }
 
-/// Connect across pre-validated `pinned_addrs` (falling back across DNS
-/// records such as IPv6 to IPv4), negotiate TLS if `https://`, and execute
-/// one HTTP/1.1 request within `deadline`.
+/// Send one request to one of the pre-validated `pinned_addrs` (falling back
+/// across DNS records such as IPv6 to IPv4) within `deadline`, over a warm
+/// pooled connection to one of them when there is one.
 pub(crate) async fn send_pinned(
     pinned_addrs: &[SocketAddr],
     params: SendParams<'_>,
 ) -> Fallible<http::Response<Incoming>> {
+    let pool = pool::global();
+    if let Some(answered) = send_pooled(pool, pinned_addrs, &params).await {
+        return answered;
+    }
+    let gate = pool.gate(params.url);
+    let waited = gate.is_some();
+    // A burst waits for the first handshake to share its connection, but
+    // no longer than one attempt: on a lossy path that handshake can stall,
+    // and then each request is better off on its own socket.
+    let held = match gate {
+        Some(gate) => {
+            let until = attempt::attempt_deadline(params.deadline, HANDSHAKE_ATTEMPT);
+            timeout_at(until, gate.lock_owned()).await.ok()
+        }
+        None => None,
+    };
+    if waited && let Some(answered) = send_pooled(pool, pinned_addrs, &params).await {
+        return answered;
+    }
     let stream = open_pinned(pinned_addrs, &params, HANDSHAKE_ATTEMPT).await?;
-    send_over_stream(stream, params).await
+    let peer = stream.peer_addr();
+    let h2 = stream.negotiated_h2();
+    let mut sender = conn::handshake(stream, h2, &params.url.host_str(), params.deadline).await?;
+    pool.note_protocol(params.url, h2);
+    let key = peer.map(|peer| PoolKey::new(params.url, peer));
+    if let (Some(key), Some(shared)) = (&key, sender.share()) {
+        pool.checkin(key.clone(), shared);
+    }
+    drop(held);
+    let response = conn::send(&mut sender, &params)
+        .await
+        .map_err(SendError::into_failure)?;
+    if let Some(key) = key
+        && sender.share().is_none()
+    {
+        pool.checkin(key, sender);
+    }
+    Ok(response)
+}
+
+/// Send over a warm pooled connection, `None` when there is none or it
+/// turned out dead. Every request is a GET or HEAD, so one the server
+/// dropped on a stale connection is sent again on a fresh one.
+async fn send_pooled(
+    pool: &pool::Pool,
+    pinned_addrs: &[SocketAddr],
+    params: &SendParams<'_>,
+) -> Option<Fallible<http::Response<Incoming>>> {
+    let (key, mut sender) = pool.checkout(params.url, pinned_addrs)?;
+    match conn::send(&mut sender, params).await {
+        Ok(response) => {
+            if sender.share().is_none() {
+                pool.checkin(key, sender);
+            }
+            Some(Ok(response))
+        }
+        Err(SendError::Connection(_)) => None,
+        Err(SendError::Final(failure)) => Some(Err(failure)),
+    }
 }
 
 /// Connect through an admin-configured `http://` CONNECT or `socks5h://` proxy
-/// tunnel, negotiate TLS if `https://`, and execute one HTTP/1.1 request.
+/// tunnel, negotiate TLS if `https://`, and execute one request. Tunnels are
+/// never pooled.
 pub(crate) async fn send_proxied(
     proxy: &ProxyConfig,
     params: SendParams<'_>,
@@ -142,7 +213,11 @@ pub(crate) async fn send_proxied(
         connect_via_proxy(proxy, url, until)
     })
     .await?;
-    send_over_stream(stream, params).await
+    let h2 = stream.negotiated_h2();
+    let mut sender = conn::handshake(stream, h2, &url.host_str(), params.deadline).await?;
+    conn::send(&mut sender, &params)
+        .await
+        .map_err(SendError::into_failure)
 }
 
 async fn wrap_tls(
@@ -175,49 +250,6 @@ async fn wrap_tls(
     }
 }
 
-async fn send_over_stream(
-    stream: TransportStream,
-    params: SendParams<'_>,
-) -> Fallible<http::Response<Incoming>> {
-    let host_label = params.url.host_str();
-    let io = TokioIo::new(stream);
-    let (mut sender, conn) = timeout_at(params.deadline, hyper::client::conn::http1::handshake(io))
-        .await
-        .map_err(|_| {
-            FetchFailure::Timeout {
-                host: host_label.clone(),
-            }
-            .boxed()
-        })?
-        .map_err(|err| {
-            FetchFailure::UpstreamError {
-                reason: format!("HTTP/1.1 handshake failed: {err}"),
-            }
-            .boxed()
-        })?;
-
-    tokio::spawn(async move {
-        let _ = conn.await;
-    });
-
-    let request = build_http_request(
-        params.url,
-        params.method,
-        params.range,
-        params.if_range,
-        params.headers,
-    )?;
-    timeout_at(params.deadline, sender.send_request(request))
-        .await
-        .map_err(|_| FetchFailure::Timeout { host: host_label }.boxed())?
-        .map_err(|err| {
-            FetchFailure::UpstreamError {
-                reason: format!("HTTP/1.1 request failed: {err}"),
-            }
-            .boxed()
-        })
-}
-
 fn build_server_name(host: &ParsedHost, host_label: &str) -> Fallible<ServerName<'static>> {
     match host {
         ParsedHost::Domain(domain) => ServerName::try_from(domain.clone()).map_err(|err| {
@@ -229,45 +261,6 @@ fn build_server_name(host: &ParsedHost, host_label: &str) -> Fallible<ServerName
         }),
         ParsedHost::Ip(ip) => Ok(ServerName::from(*ip)),
     }
-}
-
-fn build_http_request(
-    url: &ParsedUrl,
-    method: Method,
-    range: Option<ByteSpan>,
-    if_range: Option<&str>,
-    headers: &[(HeaderName, HeaderValue)],
-) -> Fallible<Request<Empty<Bytes>>> {
-    let mut builder = Request::builder()
-        .method(method)
-        .uri(url.request_target())
-        .header(HOST, url.host_header())
-        .header(CONNECTION, "close")
-        .header(ACCEPT_ENCODING, "identity");
-
-    let mut has_user_agent = false;
-    for (name, value) in headers {
-        if *name == USER_AGENT {
-            has_user_agent = true;
-        }
-        builder = builder.header(name, value);
-    }
-    if !has_user_agent {
-        builder = builder.header(USER_AGENT, DEFAULT_USER_AGENT);
-    }
-    if let Some(span) = range {
-        builder = builder.header(RANGE, format!("bytes={}-{}", span.start(), span.end()));
-    }
-    if let Some(validator) = if_range {
-        builder = builder.header(IF_RANGE, validator);
-    }
-
-    builder.body(Empty::new()).map_err(|err| {
-        FetchFailure::InvalidUrl {
-            reason: format!("could not construct HTTP request: {err}"),
-        }
-        .boxed()
-    })
 }
 
 async fn connect_any_pinned(

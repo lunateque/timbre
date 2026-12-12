@@ -22,7 +22,19 @@ parser/streamer for Timbre remote providers, artwork fetching and internet radio
   deadline; a stalled attempt is retried on a fresh socket to the next pinned
   address, and the last attempt that fits gets the rest of the deadline.
 - Wraps HTTPS connections directly with `tokio-rustls` (`webpki-roots` +
-  `aws-lc-rs`, explicit SNI `ServerName`) and `hyper::client::conn::http1`.
+  `aws-lc-rs`, explicit SNI `ServerName`), offers ALPN `h2` then `http/1.1`,
+  and speaks `hyper::client::conn::http2` or `http1` accordingly.
+- Keeps direct connections warm in one process-wide pool keyed by scheme, host,
+  port and peer address: an HTTP/2 connection carries concurrent requests, an
+  HTTP/1.1 one goes back to the pool once its body is read, and both close after
+  60 s idle (8 idle HTTP/1.1 connections per peer, 256 peers). Every request
+  still runs the full URL, port, host and DNS-pinned address checks first and
+  reuses only a connection whose peer is among the addresses it just verified.
+  A burst of cold requests to one host waits up to one 4 s attempt for the
+  first handshake so an HTTP/2 host gets one connection. A request that fails
+  on a pooled connection before its response head is sent again on a fresh
+  one, which is safe because every request is a GET or HEAD. Proxied
+  requests are never pooled.
 - Follows at most 5 redirect hops (`301`, `302`, `303`, `307`, `308`),
   re-running URL, port, host allowlist and DNS-pinned SSRF checks on every hop,
   and strips all plugin-supplied headers on cross-origin redirects.
