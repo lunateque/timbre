@@ -45,6 +45,15 @@ fn track_item(native: &str, title: &str, dur_ms: u64, num: u32, delivery: &str) 
     })
 }
 
+/// With `TIMBRE_FIXTURE_ALT_PREVIEW` set, search also lists `alt1`, a full
+/// copy of `preview1` under the same ISRC; `plays` streams it and any other
+/// value refuses it as preview only.
+pub(crate) fn alt_preview() -> Option<bool> {
+    std::env::var("TIMBRE_FIXTURE_ALT_PREVIEW")
+        .ok()
+        .map(|mode| mode == "plays")
+}
+
 pub(crate) fn lookup_item(raw: &str) -> Option<Value> {
     let native = strip_prefix(raw);
     base_item(native).map(|item| crate::discovery::enrich(native, item))
@@ -95,6 +104,13 @@ fn base_item(native: &str) -> Option<Value> {
             30_000,
             7,
             "timed",
+        )),
+        "alt1" => Some(track_item(
+            "alt1",
+            "Fixture Preview Only Track",
+            214_000,
+            7,
+            "bytes",
         )),
         "geo1" => Some(track_item(
             "geo1",
@@ -151,7 +167,13 @@ pub(crate) fn locate_track(params: &Value) -> Result<Value, PluginError> {
     let seq = LOCATE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
 
     match strip_prefix(raw) {
-        "t1" | "t3" | "crash_mid" => Ok(json!({
+        "alt1" if alt_preview() != Some(true) => {
+            Err(
+                PluginError::new("unavailable.preview_only", "track is preview only", false)
+                    .with_status(409),
+            )
+        }
+        "t1" | "t3" | "crash_mid" | "alt1" => Ok(json!({
             "proxied": {
                 "size": FIXTURE_TRACK_SIZE,
                 "format": "ogg_vorbis_320",

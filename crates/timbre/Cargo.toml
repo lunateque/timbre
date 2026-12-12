@@ -79,6 +79,11 @@ path = "tests/subsonic_bridge/main.rs"
 required-features = ["activity", "api", "auth", "entities", "library", "mirror", "playlists", "providers", "stream", "subsonic"]
 
 [[test]]
+name = "fallback"
+path = "tests/fallback/main.rs"
+required-features = ["activity", "api", "auth", "entities", "library", "playlists", "providers", "stream"]
+
+[[test]]
 name = "provider_setup"
 path = "tests/provider_setup/main.rs"
 required-features = ["activity", "api", "auth", "entities", "library", "playlists", "providers", "stream"]

@@ -9,6 +9,7 @@ mod browse;
 mod config;
 mod discovery;
 pub mod failures;
+mod fallback;
 mod flight;
 pub mod log_events;
 mod open;
@@ -37,7 +38,9 @@ use crate::config::Settings;
 use crate::failures::ProvidersFailure;
 use crate::service::{ProvidersCore, ProvidersService};
 use std::sync::Arc;
-use timbre_kernel::providers::{ProviderDiscovery, ProviderSetup, Providers, RemoteArtwork};
+use timbre_kernel::providers::{
+    PlaybackFallback, ProviderDiscovery, ProviderSetup, Providers, RemoteArtwork,
+};
 use timbre_kernel::signals::UserRemoved;
 use timbre_kernel::{Ctx, Fallible, Port, Registry, log};
 
@@ -73,6 +76,7 @@ fn on_user_removed(ctx: &Ctx, signal: &UserRemoved) -> Fallible {
         cache.invalidate_user(&signal.user);
     }
     core.locators.invalidate_user(&signal.user);
+    core.fallbacks.forget_user(&signal.user);
     if purged > 0 {
         log!(
             ctx,
@@ -86,7 +90,8 @@ fn on_user_removed(ctx: &Ctx, signal: &UserRemoved) -> Fallible {
 }
 
 /// Register the `providers` module, its SQLite schema, the `Providers`,
-/// `RemoteArtwork`, `ProviderDiscovery` and `ProviderSetup` ports, the
+/// `RemoteArtwork`, `ProviderDiscovery`, `ProviderSetup` and
+/// `PlaybackFallback` ports, the
 /// `providers.manage` permission, the user-removal signal handler and the
 /// plugin supervisor job.
 ///
@@ -105,6 +110,7 @@ pub fn register(registry: &mut Registry) -> Fallible {
     registry.provide::<dyn RemoteArtwork>(service.clone())?;
     registry.provide::<dyn ProviderDiscovery>(service.clone())?;
     registry.provide::<dyn ProviderSetup>(service.clone())?;
+    registry.provide::<dyn PlaybackFallback>(service.clone())?;
     registry.provide::<dyn ProvidersState>(service)?;
     registry.on::<UserRemoved>(on_user_removed);
     registry.job(log_events::SUPERVISE, supervisor::supervise_job)?;

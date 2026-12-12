@@ -18,6 +18,7 @@ use timbre_kernel::media::{
     ClientCapabilities, CodecProfile, Media, OpenedStream, StreamProbe, TargetCodec,
     TranscodeRequest,
 };
+use timbre_kernel::providers::PlaybackFallback;
 use timbre_kernel::{BoxFuture, Ctx, Fallible};
 
 /// Maximum direct-play codec entries accepted in one decision request.
@@ -45,8 +46,12 @@ pub(crate) fn direct(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
         };
         if req.method == Method::Head {
             return match media.head_stream(&ctx, &id).await {
-                Ok(StreamProbe::Asset(asset)) => Ok(serve_asset(&req, asset, &opts)),
-                Ok(StreamProbe::Timed { mime }) => Ok(serve_timed_head(&mime)),
+                Ok(StreamProbe::Asset(asset)) => {
+                    Ok(playback_source(&ctx, &id, serve_asset(&req, asset, &opts)))
+                }
+                Ok(StreamProbe::Timed { mime }) => {
+                    Ok(playback_source(&ctx, &id, serve_timed_head(&mime)))
+                }
                 Err(failure) => Ok(from_failure(&ctx, &*failure)),
             };
         }
@@ -54,11 +59,30 @@ pub(crate) fn direct(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
             .open_stream(&ctx, &id, Duration::from_millis(offset_ms))
             .await
         {
-            Ok(OpenedStream::Asset(asset)) => Ok(serve_asset(&req, asset, &opts)),
-            Ok(OpenedStream::Timed(timed)) => Ok(serve_timed(timed)),
+            Ok(OpenedStream::Asset(asset)) => {
+                Ok(playback_source(&ctx, &id, serve_asset(&req, asset, &opts)))
+            }
+            Ok(OpenedStream::Timed(timed)) => Ok(playback_source(&ctx, &id, serve_timed(timed))),
             Err(failure) => Ok(from_failure(&ctx, &*failure)),
         }
     })
+}
+
+/// Name the source of a remote id that plays from a fallback in
+/// `X-Timbre-Playback-Source` (`library` or the fallback provider id).
+fn playback_source(ctx: &Ctx, id: &str, response: Response) -> Response {
+    let found = EntityRef::parse_wire(EntityKind::Track, id)
+        .ok()
+        .filter(|track| !track.is_local())
+        .zip(ctx.principal().map(|p| p.user().clone()))
+        .zip(ctx.ports().get::<dyn PlaybackFallback>())
+        .and_then(|((track, user), port)| port.cached(&user, &track));
+    match found {
+        Some(found) if response.status < 400 => {
+            response.with_header("x-timbre-playback-source", found.source_label().as_bytes())
+        }
+        _ => response,
+    }
 }
 
 /// `POST /api/v1/stream/{id}/decision`.
@@ -96,7 +120,11 @@ pub(crate) fn decision(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> 
                     if let Some(snapshot) = profile::remote_snapshot(&ctx, &id).await {
                         profile::enrich_remote_source(&mut source, &snapshot);
                     }
-                    Ok(json_ok(&stream_decision_wire(&source, &verdict)))
+                    Ok(playback_source(
+                        &ctx,
+                        &id,
+                        json_ok(&stream_decision_wire(&source, &verdict)),
+                    ))
                 }
                 Err(failure) => Ok(from_failure(&ctx, &*failure)),
             };

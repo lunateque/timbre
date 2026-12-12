@@ -74,10 +74,33 @@ pub(crate) async fn search(
     limit: usize,
     offset: usize,
 ) -> Fallible<ProviderSearchPage> {
+    search_within(
+        core,
+        ctx,
+        user,
+        provider,
+        query,
+        (limit, offset),
+        BROWSE_TIMEOUT,
+    )
+    .await
+}
+
+/// [`search`] with its own plugin deadline; `window` is `(limit, offset)`.
+pub(crate) async fn search_within(
+    core: &Arc<ProvidersCore>,
+    ctx: &Ctx,
+    user: &UserName,
+    provider: &ProviderId,
+    query: &SearchQuery,
+    window: (usize, usize),
+    timeout: Duration,
+) -> Fallible<ProviderSearchPage> {
+    let (limit, offset) = window;
     let client = core.supervisor.client(provider)?;
     let account = core.require_account_if_needed(ctx, user, provider).await?;
     let mut resp = client
-        .search(provider, account, query, limit, offset, BROWSE_TIMEOUT)
+        .search(provider, account, query, limit, offset, timeout)
         .await?;
     // The cursor advances by what the plugin returned, before filtering, so
     // plugins that ignore `kinds` still page without gaps.

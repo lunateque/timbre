@@ -23,6 +23,12 @@ tolerates absent ports by answering `501 api.unavailable` in the JSON error
 envelope, and `GET /api/v1/capabilities` dynamically reports registered auth
 modes and modules.
 
+## Playback source
+
+`GET`/`HEAD /api/v1/stream/{id}` and `POST /api/v1/stream/{id}/decision`
+on a remote id served from a playback fallback carry
+`X-Timbre-Playback-Source: library` or the fallback provider id.
+
 ## Provider setup routes
 
 `GET /api/v1/providers` adds each plugin's setup fields (`enabled`,

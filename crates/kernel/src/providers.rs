@@ -15,8 +15,10 @@ use std::pin::Pin;
 use std::time::Duration;
 
 mod discovery;
+mod fallback;
 mod setup;
 pub use discovery::*;
+pub use fallback::*;
 pub use setup::*;
 
 /// Metadata describing a random-access [`ByteSource`].

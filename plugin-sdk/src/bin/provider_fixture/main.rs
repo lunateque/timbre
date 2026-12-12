@@ -157,7 +157,19 @@ impl FixtureProvider {
             "empty" => return Ok(ResponseOutcome::json(empty())),
             _ => {}
         }
-        let items_all = catalog_items(&["t1", "t2", "drm1", "al1"]);
+        if let Some(path) = std::env::var_os("TIMBRE_FIXTURE_SEARCH_LOG") {
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .and_then(|mut log| std::io::Write::write_all(&mut log, b"search\n"));
+        }
+        let listed: &[&str] = if catalog::alt_preview().is_some() {
+            &["alt1", "t1", "t2", "drm1", "al1"]
+        } else {
+            &["t1", "t2", "drm1", "al1"]
+        };
+        let items_all = catalog_items(listed);
         let total = items_all.len();
         let offset = param_u64(params, "offset")
             .and_then(|v| usize::try_from(v).ok())
@@ -205,7 +217,7 @@ impl FixtureProvider {
         if native == "arc1" {
             return Ok(read_archive_audio(params));
         }
-        if native != "t1" && native != "crash_mid" {
+        if !matches!(native, "t1" | "crash_mid" | "alt1") {
             return Err(PluginError::not_found(format!(
                 "unsupported read: {native}"
             )));
@@ -291,7 +303,8 @@ impl ProviderHandler for FixtureProvider {
     fn hello(&self) -> PluginHello {
         PluginHello {
             protocol: PROTOCOL_VERSION,
-            provider_id: "fixture".to_owned(),
+            provider_id: std::env::var("TIMBRE_FIXTURE_PROVIDER_ID")
+                .unwrap_or_else(|_| "fixture".to_owned()),
             display_name: "Fixture Provider".to_owned(),
             plugin_version: "0.1.0".to_owned(),
             auth_kind: AuthKind::OAuthPkce,

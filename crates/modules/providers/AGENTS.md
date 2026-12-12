@@ -16,7 +16,42 @@ account-scoped items) in a 512 MiB disk LRU.
 - Provides: `Providers`, `RemoteArtwork`, `ProviderDiscovery` (lyrics, album,
   artist, related, station and library writes, each gated by the plugin's
   advertised capability), `ProviderSetup` (operator settings and on/off
-  switches)
+  switches), `PlaybackFallback` (see below)
+- Reads optionally: `Catalog` and `Entities` for fallback matching
+
+## Playback fallback
+
+`[providers] fallback_enabled` (default `true`) and `fallback_order`
+(provider ids tried first, the rest follow by id). When a remote track's
+own source refuses it before audio is sent (`providers.track_unavailable`,
+`providers.unavailable`, `providers.upstream_error`, `plugin.unavailable`,
+`plugin.failed`, `plugin.timeout`, `plugin.io_error`, a `502`
+`plugin.rpc_error`, or a direct `fetch.*` connect, TLS, timeout, upstream,
+DRM or container failure), `PlaybackFallback::resolve` looks for the same
+recording:
+
+1. Track facts come from the snapshot cache, then stored entities, then the
+   provider's `fetch`; a preview snapshot contributes its full length.
+   Neither title nor ISRC known means no fallback.
+2. The library: an equal normalized ISRC, else a strict title, primary
+   artist and duration match among the first 10 `Catalog::search` hits.
+3. Ready providers other than the source that search and stream (`bytes`
+   or `timed`), skipping account-only ones the user has not linked: one
+   track search of 10 within 4 s each, then up to 3 best candidates are
+   probed with `probe_head`; a candidate that is refused (for example as
+   preview only) or needs client DRM is skipped.
+
+Matching folds case, diacritics and punctuation, drops featured artists and
+edition notes (`remaster`, `explicit`, `radio edit`, ...), rejects variant
+words the source title lacks (`remix`, `karaoke`, `instrumental`, `sped`,
+`slowed`, `nightcore`, `cover`, `live`, `8d`, `acapella`, `tribute`,
+`lofi`), rejects previews and any candidate of 35 s or less for a source of
+60 s or more, and requires durations within `max(5 s, 8 %)`. An equal ISRC
+wins over metadata.
+
+Answers are kept per `(user, track)`: a found fallback for 30 minutes, a
+miss for 60 seconds, concurrent resolutions share one search, and
+`PlaybackFallback::forget` drops a fallback that failed to play.
 
 ## Setup
 
@@ -42,6 +77,11 @@ non-secret settings are shown to managers only.
 
 - Publishes: `ProviderUnlinked` (strictly after vault commit)
 - Subscribes: `UserRemoved`
+
+## Log events
+
+- `providers.fallback_source_failed` (debug): a fallback source could not
+  be searched or a candidate could not play (`source`, `code`).
 
 ## Failures
 

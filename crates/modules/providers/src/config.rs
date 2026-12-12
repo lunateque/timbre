@@ -45,6 +45,8 @@ struct RawSection {
     snapshot_cache_mb: Option<usize>,
     snapshot_cache_entries: Option<usize>,
     max_streams_per_user: Option<usize>,
+    fallback_enabled: Option<bool>,
+    fallback_order: Vec<String>,
     plugins: BTreeMap<String, RawPluginSection>,
 }
 
@@ -89,6 +91,11 @@ pub(crate) struct Settings {
     pub(crate) snapshot_cache_bytes: usize,
     pub(crate) snapshot_cache_entries: usize,
     pub(crate) max_streams_per_user: usize,
+    /// Play a remote track from the library or another provider when its
+    /// own source cannot deliver full audio.
+    pub(crate) fallback_enabled: bool,
+    /// Providers tried first for a fallback, in this order.
+    pub(crate) fallback_order: Vec<ProviderId>,
     pub(crate) plugins: Vec<PluginEntry>,
 }
 
@@ -108,6 +115,8 @@ impl Settings {
                 snapshot_cache_bytes: DEFAULT_SNAPSHOT_CACHE_MB.saturating_mul(1024 * 1024),
                 snapshot_cache_entries: DEFAULT_SNAPSHOT_CACHE_ENTRIES,
                 max_streams_per_user: DEFAULT_MAX_STREAMS_PER_USER,
+                fallback_enabled: true,
+                fallback_order: Vec::new(),
                 plugins: Vec::new(),
             });
         };
@@ -144,6 +153,19 @@ impl Settings {
             .boxed());
         }
 
+        let mut fallback_order = Vec::with_capacity(raw.fallback_order.len());
+        for raw_id in &raw.fallback_order {
+            let id = ProviderId::parse(raw_id).map_err(|_| {
+                ProvidersFailure::InvalidConfig(format!(
+                    "[providers].fallback_order has invalid provider id `{raw_id}`"
+                ))
+                .boxed()
+            })?;
+            if !fallback_order.contains(&id) {
+                fallback_order.push(id);
+            }
+        }
+
         let mut plugins = Vec::with_capacity(raw.plugins.len());
         for (raw_id, entry) in raw.plugins {
             plugins.push(parse_plugin_entry(&raw_id, entry)?);
@@ -156,6 +178,8 @@ impl Settings {
             snapshot_cache_bytes: snapshot_cache_mb.saturating_mul(1024 * 1024),
             snapshot_cache_entries,
             max_streams_per_user,
+            fallback_enabled: raw.fallback_enabled.unwrap_or(true),
+            fallback_order,
             plugins,
         })
     }

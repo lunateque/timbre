@@ -1,0 +1,89 @@
+//! Playback fallback: where a remote track plays from when its own source
+//! cannot deliver full audio.
+
+use crate::entity::EntityRef;
+use crate::identity::UserName;
+use crate::{BoxFuture, Ctx, Failure, Fallible, Port};
+
+/// Label of a fallback served from the local library.
+pub const LIBRARY_SOURCE: &str = "library";
+
+/// The source a remote track is served from instead of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FallbackTarget {
+    /// A local catalog track.
+    Library {
+        /// Opaque catalog track id.
+        track_id: String,
+    },
+    /// The same recording on another provider.
+    Remote {
+        /// Remote track reference on the fallback provider.
+        track: EntityRef,
+    },
+}
+
+/// How the fallback candidate was matched to the original track.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MatchMethod {
+    /// Equal normalized ISRC.
+    Isrc,
+    /// Title, primary artist and duration agree.
+    Metadata,
+}
+
+impl MatchMethod {
+    /// Lowercase wire label.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Isrc => "isrc",
+            Self::Metadata => "metadata",
+        }
+    }
+}
+
+/// A resolved fallback for one `(user, track)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedFallback {
+    /// Where the audio comes from.
+    pub target: FallbackTarget,
+    /// How the target was matched.
+    pub match_method: MatchMethod,
+}
+
+impl ResolvedFallback {
+    /// `library` or the fallback provider id, as reported in
+    /// `X-Timbre-Playback-Source`.
+    pub fn source_label(&self) -> &str {
+        match &self.target {
+            FallbackTarget::Library { .. } => LIBRARY_SOURCE,
+            FallbackTarget::Remote { track } => track
+                .source
+                .provider()
+                .map_or(LIBRARY_SOURCE, |provider| provider.as_str()),
+        }
+    }
+}
+
+/// Resolves and remembers playback fallbacks for remote tracks.
+pub trait PlaybackFallback: Port {
+    /// Whether `failure`, raised by a remote track's own source before any
+    /// audio byte was sent, should be answered with a fallback. Always
+    /// `false` when fallback is turned off.
+    fn applies_to(&self, failure: &dyn Failure) -> bool;
+
+    /// The fallback already resolved for `(user, track)`, if any.
+    fn cached(&self, user: &UserName, track: &EntityRef) -> Option<ResolvedFallback>;
+
+    /// Find a playable copy of `track` for `user`: the local library first,
+    /// then other ready providers. `None` when nothing matches well enough.
+    fn resolve(
+        &self,
+        ctx: &Ctx,
+        user: &UserName,
+        track: &EntityRef,
+    ) -> BoxFuture<Fallible<Option<ResolvedFallback>>>;
+
+    /// Drop the remembered fallback of `(user, track)` after it failed to play.
+    fn forget(&self, user: &UserName, track: &EntityRef);
+}

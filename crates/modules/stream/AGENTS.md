@@ -39,6 +39,16 @@ All keys reject unknown fields (`deny_unknown_fields`) and are validated during
   is opened, probed, decided and transcoded as that local file under the same
   id, with full range support. A linked file that has vanished (`404`) falls
   back to the remote source.
+- Optionally reads `timbre_kernel::providers::PlaybackFallback`: a remote id
+  whose own source refuses it before audio is sent (a failure the port
+  `applies_to`) is opened, probed and decided from the fallback the port
+  resolves, a library file or the same recording on another provider. A
+  fallback already known for `(user, track)` is used before the own source
+  is asked again, so `decision`, `HEAD` and every range request of one
+  playback read the same bytes; a fallback that fails to open is forgotten
+  and the original failure is returned. A remote decision on a library
+  fallback reports the file as direct play, and `transcode` of a remote id
+  works through its library fallback.
 
 ## Signals
 
@@ -51,6 +61,7 @@ None.
 - `stream.overloaded` (`OVERLOADED`, warn): emitted when a concurrency permit cap refused a request (`pool`, `scope`, `limit`, optional `user`).
 
 - `stream.source_substituted` (`SOURCE_SUBSTITUTED`, info): a remote id is served from its linked local file (`track`, `local`).
+- `stream.fallback_resolved` (`FALLBACK_RESOLVED`, info): a remote track is served from a fallback (`source_provider`, `resolved_source`, `match_method`, `elapsed_ms`).
 - `stream.local_link_failed` (`LOCAL_LINK_FAILED`, warn): the local link lookup failed and the remote source was used (`track`, `code`).
 
 ## Failures

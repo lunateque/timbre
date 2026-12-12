@@ -6,6 +6,7 @@ mod config;
 mod decide;
 mod direct;
 pub mod failures;
+mod fallback;
 mod ledger;
 mod local_link;
 pub mod log_events;
@@ -111,7 +112,7 @@ impl Media for StreamModule {
                 if let Some(asset) = open_linked(&ctx, &direct_pool, &track_id).await? {
                     return Ok(asset);
                 }
-                return match remote::open_remote(
+                return match fallback::open_stream(
                     &ctx,
                     &direct_pool,
                     parsed,
@@ -148,7 +149,7 @@ impl Media for StreamModule {
                 if let Some(asset) = open_linked(&ctx, &direct_pool, &track_id).await? {
                     return Ok(OpenedStream::Asset(asset));
                 }
-                return remote::open_remote(&ctx, &direct_pool, parsed, track_id, offset).await;
+                return fallback::open_stream(&ctx, &direct_pool, parsed, track_id, offset).await;
             }
             Ok(OpenedStream::Asset(
                 open_local(&ctx, &direct_pool, track_id).await?,
@@ -169,7 +170,7 @@ impl Media for StreamModule {
                 if let Some(asset) = open_linked(&ctx, &direct_pool, &track_id).await? {
                     return Ok(StreamProbe::Asset(asset));
                 }
-                return remote::head_remote(&ctx, parsed, track_id).await;
+                return fallback::head(&ctx, &direct_pool, parsed, track_id).await;
             }
             Ok(StreamProbe::Asset(
                 open_local(&ctx, &direct_pool, track_id).await?,
@@ -192,11 +193,13 @@ impl Media for StreamModule {
             if let Ok(parsed) = parse_track_ref(&req.track_id)
                 && !parsed.is_local()
             {
-                let Some(local) = local_link::linked_local(&ctx, &req.track_id).await else {
-                    return Err(StreamFailure::RemoteTranscodeUnsupported.boxed());
+                req.track_id = match local_link::linked_local(&ctx, &req.track_id).await {
+                    Some(local) => {
+                        local_link::note_substitution(&ctx, &req.track_id, &local);
+                        local
+                    }
+                    None => fallback::transcode_source(&ctx, &parsed)?,
                 };
-                local_link::note_substitution(&ctx, &req.track_id, &local);
-                req.track_id = local;
             }
             let (settings, direct_pool, transcode_pool) = configured?;
             let catalog = require_catalog(&ctx)?;
@@ -221,7 +224,7 @@ impl Media for StreamModule {
                 && !parsed.is_local()
             {
                 let Some(local) = local_link::linked_local(&ctx, &track_id).await else {
-                    return remote::decide_remote(&ctx, parsed).await;
+                    return fallback::decide(&ctx, parsed).await;
                 };
                 local_link::note_substitution(&ctx, &track_id, &local);
                 track_id = local;

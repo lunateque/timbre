@@ -5,6 +5,7 @@ use crate::art::RemoteArt;
 use crate::browse;
 use crate::config::Settings;
 use crate::failures::ProvidersFailure;
+use crate::fallback::Fallbacks;
 use crate::log_events;
 use crate::open::{self, LocatorCache};
 use crate::permits::StreamPermits;
@@ -38,6 +39,7 @@ pub(crate) struct ProvidersCore {
     pub(crate) permits: OnceLock<StreamPermits>,
     pub(crate) locators: LocatorCache,
     pub(crate) art: RemoteArt,
+    pub(crate) fallbacks: Fallbacks,
 }
 
 impl ProvidersCore {

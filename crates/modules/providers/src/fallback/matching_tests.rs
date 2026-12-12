@@ -1,0 +1,192 @@
+use super::*;
+
+fn facts(title: &str, artist: Option<&str>, duration_ms: Option<u64>) -> TrackFacts {
+    TrackFacts::new(title, artist, duration_ms, None).expect("facts")
+}
+
+fn candidate<'a>(title: &'a str, artist: &'a str, duration_ms: Option<u64>) -> Candidate<'a> {
+    Candidate {
+        title,
+        artist,
+        duration_ms,
+        isrcs: &[],
+        preview: false,
+    }
+}
+
+fn method(source: &TrackFacts, cand: &Candidate<'_>) -> Option<MatchMethod> {
+    assess(source, cand).map(|verdict| verdict.method)
+}
+
+#[test]
+fn an_equal_isrc_wins_over_any_title_difference() {
+    let source = TrackFacts::new(
+        "Night Drive",
+        Some("Echo Unit"),
+        Some(214_000),
+        Some("us-abc-26-00007"),
+    )
+    .expect("facts");
+    let isrcs = ["USABC2600007".to_owned()];
+    let cand = Candidate {
+        isrcs: &isrcs,
+        ..candidate("Night Drive (Single)", "Someone Else", Some(213_000))
+    };
+    assert_eq!(method(&source, &cand), Some(MatchMethod::Isrc));
+}
+
+#[test]
+fn previews_lose_even_with_an_equal_isrc() {
+    let source = TrackFacts::new(
+        "Night Drive",
+        Some("Echo Unit"),
+        Some(214_000),
+        Some("USABC2600007"),
+    )
+    .expect("facts");
+    let isrcs = ["USABC2600007".to_owned()];
+    let flagged = Candidate {
+        isrcs: &isrcs,
+        preview: true,
+        ..candidate("Night Drive", "Echo Unit", Some(214_000))
+    };
+    let clipped = Candidate {
+        isrcs: &isrcs,
+        ..candidate("Night Drive", "Echo Unit", Some(30_000))
+    };
+    assert_eq!(method(&source, &flagged), None);
+    assert_eq!(method(&source, &clipped), None);
+}
+
+#[test]
+fn case_accents_features_and_edition_notes_do_not_matter() {
+    let source = facts(
+        "Café del Mar (feat. Guest Voice)",
+        Some("Echo Unit"),
+        Some(200_000),
+    );
+    for title in [
+        "CAFE DEL MAR",
+        "Cafe Del Mar [2011 Remaster]",
+        "Café del Mar - Remastered 2011",
+        "Cafe del Mar ft. Guest Voice",
+    ] {
+        let cand = candidate(title, "Echo Unit, Guest Voice", Some(201_000));
+        assert_eq!(
+            method(&source, &cand),
+            Some(MatchMethod::Metadata),
+            "{title}"
+        );
+    }
+}
+
+#[test]
+fn variants_the_source_does_not_carry_are_rejected() {
+    let source = facts("Night Drive", Some("Echo Unit"), Some(200_000));
+    for title in [
+        "Night Drive (Remix)",
+        "Night Drive - Karaoke Version",
+        "Night Drive (Sped Up)",
+        "Night Drive (Live)",
+        "Night Drive [Instrumental]",
+        "Night Drive (Nightcore)",
+    ] {
+        let cand = candidate(title, "Echo Unit", Some(200_000));
+        assert_eq!(method(&source, &cand), None, "{title}");
+    }
+    let remix = facts("Night Drive (Remix)", Some("Echo Unit"), Some(200_000));
+    let cand = candidate("Night Drive (Remix)", "Echo Unit", Some(200_000));
+    assert_eq!(method(&remix, &cand), Some(MatchMethod::Metadata));
+}
+
+#[test]
+fn durations_must_agree_within_eight_percent_or_five_seconds() {
+    let long = facts("Night Drive", Some("Echo Unit"), Some(200_000));
+    let short = facts("Night Drive", Some("Echo Unit"), Some(60_000));
+    let at = |source: &TrackFacts, ms: u64| {
+        method(source, &candidate("Night Drive", "Echo Unit", Some(ms)))
+    };
+    assert_eq!(at(&long, 216_000), Some(MatchMethod::Metadata));
+    assert_eq!(at(&long, 217_000), None);
+    assert_eq!(at(&short, 65_000), Some(MatchMethod::Metadata));
+    assert_eq!(at(&short, 65_001), None);
+    assert_eq!(at(&long, 30_000), None);
+}
+
+#[test]
+fn the_closer_duration_scores_higher() {
+    let source = facts("Night Drive", Some("Echo Unit"), Some(200_000));
+    let near = assess(
+        &source,
+        &candidate("Night Drive", "Echo Unit", Some(200_500)),
+    )
+    .expect("near");
+    let far = assess(
+        &source,
+        &candidate("Night Drive", "Echo Unit", Some(210_000)),
+    )
+    .expect("far");
+    assert!(near.score > far.score);
+}
+
+#[test]
+fn a_different_artist_or_title_is_rejected() {
+    let source = facts("Night Drive", Some("Echo Unit"), Some(200_000));
+    assert_eq!(
+        method(
+            &source,
+            &candidate("Night Drive", "Other Band", Some(200_000))
+        ),
+        None
+    );
+    assert_eq!(
+        method(
+            &source,
+            &candidate("Night Drives", "Echo Unit", Some(200_000))
+        ),
+        None
+    );
+    assert_eq!(
+        method(&source, &candidate("Night", "Echo Unit", Some(200_000))),
+        None
+    );
+}
+
+#[test]
+fn without_an_artist_a_duration_is_required() {
+    let source = facts("Night Drive", None, None);
+    assert_eq!(
+        method(
+            &source,
+            &candidate("Night Drive", "Echo Unit", Some(200_000))
+        ),
+        None
+    );
+    let timed = facts("Night Drive", None, Some(200_000));
+    assert_eq!(
+        method(
+            &timed,
+            &candidate("Night Drive", "Echo Unit", Some(200_000))
+        ),
+        Some(MatchMethod::Metadata)
+    );
+}
+
+#[test]
+fn nothing_to_match_on_yields_no_facts() {
+    assert_eq!(
+        TrackFacts::new("  ", Some("Echo Unit"), Some(1), None),
+        None
+    );
+    assert!(TrackFacts::new("", None, None, Some("USABC2600007")).is_some());
+}
+
+#[test]
+fn the_search_text_drops_features_and_edition_notes() {
+    let source = facts(
+        "Café del Mar (feat. Guest) [2011 Remaster]",
+        Some("Echo Unit"),
+        None,
+    );
+    assert_eq!(source.query(), "echo unit café del mar");
+}

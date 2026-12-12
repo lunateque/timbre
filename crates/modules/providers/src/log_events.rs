@@ -43,3 +43,5 @@ pub const ENABLED_CHANGED: LogEvent = LogEvent::new("providers.enabled_changed")
 pub const RELOADED: LogEvent = LogEvent::new("providers.reloaded");
 /// A stored plugin setting could not be decrypted and was skipped.
 pub const CONFIG_UNREADABLE: LogEvent = LogEvent::new("providers.config_unreadable");
+/// A fallback source could not be searched or a candidate could not play.
+pub const FALLBACK_SOURCE_FAILED: LogEvent = LogEvent::new("providers.fallback_source_failed");

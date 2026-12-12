@@ -16,6 +16,7 @@ timbre-edge-fetch.workspace = true
 timbre-edge-image.workspace = true
 timbre-edge-plugin.workspace = true
 timbre-edge-sqlite.workspace = true
+timbre-edge-text.workspace = true
 timbre-kernel.workspace = true
 
 [dev-dependencies]

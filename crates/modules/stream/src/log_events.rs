@@ -21,3 +21,6 @@ pub const SOURCE_SUBSTITUTED: LogEvent = LogEvent::new("stream.source_substitute
 /// Emitted when looking up a local link for a remote track failed; the remote
 /// source is used instead.
 pub const LOCAL_LINK_FAILED: LogEvent = LogEvent::new("stream.local_link_failed");
+/// A remote track that its own source could not play is served from a
+/// fallback (`source_provider`, `resolved_source`, `match_method`, `elapsed_ms`).
+pub const FALLBACK_RESOLVED: LogEvent = LogEvent::new("stream.fallback_resolved");
