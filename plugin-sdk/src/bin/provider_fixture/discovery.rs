@@ -49,6 +49,9 @@ pub(crate) fn extended_meta(native: &str) -> Option<Value> {
         "preview1" => Some(json!({
             "preview": {"is_preview": true, "full_duration_ms": 214_000}
         })),
+        "preview2" | "preview3" => Some(json!({
+            "preview": {"is_preview": true, "full_duration_ms": 198_000}
+        })),
         "al1" => Some(json!({
             "release_date": "2026-03-14",
             "label": "Fixture Records",

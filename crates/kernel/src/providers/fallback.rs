@@ -75,6 +75,10 @@ pub trait PlaybackFallback: Port {
     /// The fallback already resolved for `(user, track)`, if any.
     fn cached(&self, user: &UserName, track: &EntityRef) -> Option<ResolvedFallback>;
 
+    /// Whether `track`'s own source recently refused `user`'s account as
+    /// preview only, so a fallback is resolved before that source is asked.
+    fn skips_own(&self, user: &UserName, track: &EntityRef) -> bool;
+
     /// Find a playable copy of `track` for `user`: the local library first,
     /// then other ready providers. `None` when nothing matches well enough.
     fn resolve(

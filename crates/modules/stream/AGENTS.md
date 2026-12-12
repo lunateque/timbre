@@ -46,7 +46,9 @@ All keys reject unknown fields (`deny_unknown_fields`) and are validated during
   fallback already known for `(user, track)` is used before the own source
   is asked again, so `decision`, `HEAD` and every range request of one
   playback read the same bytes; a fallback that fails to open is forgotten
-  and the original failure is returned. A remote decision on a library
+  and the original failure is returned. When the port `skips_own` the
+  track, the fallback is resolved first and the own source is asked only
+  if none is found or it fails to open. A remote decision on a library
   fallback reports the file as direct play, and `transcode` of a remote id
   works through its library fallback.
 

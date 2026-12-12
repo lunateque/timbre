@@ -36,10 +36,12 @@ recording:
 2. The library: an equal normalized ISRC, else a strict title, primary
    artist and duration match among the first 10 `Catalog::search` hits.
 3. Ready providers other than the source that search and stream (`bytes`
-   or `timed`), skipping account-only ones the user has not linked: one
-   track search of 10 within 4 s each, then up to 3 best candidates are
-   probed with `probe_head`; a candidate that is refused (for example as
-   preview only) or needs client DRM is skipped.
+   or `timed`), skipping account-only ones the user has not linked, all at
+   once: one track search of 10 within 4 s each, then up to 3 best
+   candidates are probed with `probe_head`; a candidate that is refused
+   (for example as preview only) or needs client DRM is skipped. The first
+   provider in the configured order with a playable candidate wins, even
+   when a later one answers sooner.
 
 Matching folds case, diacritics and punctuation, drops featured artists and
 edition notes (`remaster`, `explicit`, `radio edit`, ...), rejects variant
@@ -52,6 +54,12 @@ wins over metadata.
 Answers are kept per `(user, track)`: a found fallback for 30 minutes, a
 miss for 60 seconds, concurrent resolutions share one search, and
 `PlaybackFallback::forget` drops a fallback that failed to play.
+
+Preview-only refusals are kept per `(user, provider)` for 10 minutes. Once
+two different tracks were refused, `PlaybackFallback::skips_own` answers
+`true` and callers resolve the fallback before asking the own source. Any
+locate of that account that returns audio, a new link and removing the user
+clear the memory.
 
 ## Setup
 

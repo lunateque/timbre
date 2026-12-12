@@ -195,6 +195,7 @@ impl Providers for ProvidersService {
             core.accounts
                 .upsert(user.clone(), provider.clone(), completed.display);
             core.locators.invalidate_user_provider(&user, &provider);
+            core.fallbacks.clear_refusal(&user, &provider);
             log!(
                 ctx,
                 info,

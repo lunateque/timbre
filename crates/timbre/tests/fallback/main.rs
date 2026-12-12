@@ -10,10 +10,13 @@
 mod harness;
 
 use harness::{Extra, Stack, drain, fixture_pattern_byte, header};
+use std::time::{Duration, Instant};
 use timbre_edge_runtime::TokioRuntime;
 use timbre_kernel::http::Method;
 
 const PREVIEW: &str = "/api/v1/stream/fixture~preview1";
+const SECOND_PREVIEW: &str = "/api/v1/stream/fixture~preview2";
+const THIRD_PREVIEW: &str = "/api/v1/stream/fixture~preview3";
 const SOURCE: &str = "x-timbre-playback-source";
 
 fn pattern(start: u64, end: u64) -> Vec<u8> {
@@ -31,16 +34,19 @@ fn a_preview_only_track_plays_from_the_next_provider_on_every_request() {
                     id: "locked",
                     alt: "plays",
                     requires_account: true,
+                    search_delay_ms: 0,
                 },
                 Extra {
                     id: "decoy",
                     alt: "refuses",
                     requires_account: false,
+                    search_delay_ms: 0,
                 },
                 Extra {
                     id: "backup",
                     alt: "plays",
                     requires_account: false,
+                    search_delay_ms: 0,
                 },
             ],
         )
@@ -97,6 +103,7 @@ fn a_library_copy_is_chosen_before_any_provider() {
                 id: "backup",
                 alt: "plays",
                 requires_account: false,
+                search_delay_ms: 0,
             }],
         )
         .await;
@@ -134,6 +141,7 @@ fn with_fallback_off_the_own_refusal_is_returned() {
                 id: "backup",
                 alt: "plays",
                 requires_account: false,
+                search_delay_ms: 0,
             }],
         )
         .await;
@@ -147,6 +155,102 @@ fn with_fallback_off_the_own_refusal_is_returned() {
             "providers.track_unavailable"
         );
         assert_eq!(stack.searches("backup"), 0);
+    })
+    .unwrap();
+}
+
+fn slow(id: &'static str, alt: &'static str) -> Extra {
+    Extra {
+        id,
+        alt,
+        requires_account: false,
+        search_delay_ms: SLOW_SEARCH.as_millis().try_into().unwrap(),
+    }
+}
+
+const SLOW_SEARCH: Duration = Duration::from_millis(1_500);
+
+#[test]
+fn slow_providers_are_searched_at_once_and_the_configured_order_still_wins() {
+    TokioRuntime::block_on(async {
+        let stack = Stack::new(
+            "concurrent",
+            r#"fallback_order = ["slow_a", "slow_b", "slow_c", "fast"]"#,
+            &[
+                slow("slow_a", "refuses"),
+                slow("slow_b", "refuses"),
+                slow("slow_c", "plays"),
+                Extra {
+                    id: "fast",
+                    alt: "plays",
+                    requires_account: false,
+                    search_delay_ms: 0,
+                },
+            ],
+        )
+        .await;
+
+        let started = Instant::now();
+        let head = stack.send(Method::Head, PREVIEW, &[], b"").await;
+        let elapsed = started.elapsed();
+
+        assert_eq!(head.status, 200);
+        assert_eq!(header(&head, SOURCE).as_deref(), Some("slow_c"));
+        assert!(
+            elapsed < SLOW_SEARCH * 2,
+            "three slow searches took {elapsed:?}, one-by-one would take {:?}",
+            SLOW_SEARCH * 3
+        );
+        for id in ["slow_a", "slow_b", "slow_c", "fast"] {
+            assert_eq!(stack.searches(id), 1, "{id}");
+        }
+    })
+    .unwrap();
+}
+
+/// Two different tracks of the primary account refused as preview only,
+/// each asked from its own source once.
+async fn refused_twice(tag: &str) -> Stack {
+    let stack = Stack::new(
+        tag,
+        "",
+        &[Extra {
+            id: "backup",
+            alt: "plays",
+            requires_account: false,
+            search_delay_ms: 0,
+        }],
+    )
+    .await;
+    for (path, native) in [(PREVIEW, "preview1"), (SECOND_PREVIEW, "preview2")] {
+        let head = stack.send(Method::Head, path, &[], b"").await;
+        assert_eq!(header(&head, SOURCE).as_deref(), Some("backup"), "{native}");
+        assert_eq!(stack.locates(native), 1, "{native}");
+    }
+    stack
+}
+
+#[test]
+fn an_account_refused_twice_skips_its_own_source_for_the_next_track() {
+    TokioRuntime::block_on(async {
+        let stack = refused_twice("refused").await;
+        let third = stack.send(Method::Head, THIRD_PREVIEW, &[], b"").await;
+        assert_eq!(third.status, 200);
+        assert_eq!(header(&third, SOURCE).as_deref(), Some("backup"));
+        assert_eq!(stack.locates("preview3"), 0);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_relinked_account_asks_its_own_source_again() {
+    TokioRuntime::block_on(async {
+        let stack = refused_twice("relinked").await;
+        stack.link_fixture().await;
+        let third = stack.send(Method::Head, THIRD_PREVIEW, &[], b"").await;
+        assert_eq!(third.status, 200);
+        assert_eq!(header(&third, SOURCE).as_deref(), Some("backup"));
+        assert_eq!(stack.locates("preview3"), 1);
     })
     .unwrap();
 }

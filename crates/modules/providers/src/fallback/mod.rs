@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use timbre_edge_fetch::failures as fetch;
 use timbre_edge_plugin::failures as plugin;
-use timbre_kernel::entity::EntityRef;
+use timbre_kernel::entity::{EntityRef, ProviderId};
 use timbre_kernel::identity::UserName;
 use timbre_kernel::providers::{PlaybackFallback, ResolvedFallback};
 use timbre_kernel::{BoxFuture, Ctx, Failure, FailureCode, Fallible};
@@ -26,6 +26,8 @@ const FOUND_TTL: Duration = Duration::from_mins(30);
 /// How long a miss stops new searches for the same track.
 const MISS_TTL: Duration = Duration::from_secs(60);
 const MAX_ENTRIES: usize = 4_096;
+/// How long preview-only refusals of one account are remembered.
+const REFUSED_TTL: Duration = Duration::from_mins(10);
 
 /// Failures of a track's own source, raised before audio is sent, that a
 /// copy from elsewhere can answer.
@@ -52,6 +54,15 @@ type Key = (UserName, EntityRef);
 /// A remembered answer; `None` inside is a remembered miss.
 struct Recalled(Option<ResolvedFallback>);
 
+/// Preview-only refusals of one `(user, provider)`. One refused track can be
+/// a per-track restriction; a second, different one within the TTL marks the
+/// whole account.
+struct Refusal {
+    first: EntityRef,
+    account_wide: bool,
+    until: Instant,
+}
+
 struct Remembered {
     found: Option<ResolvedFallback>,
     until: Instant,
@@ -62,6 +73,7 @@ struct Remembered {
 pub(crate) struct Fallbacks {
     remembered: Mutex<HashMap<Key, Remembered>>,
     flight: SingleFlight<Key, Option<ResolvedFallback>>,
+    refused: Mutex<HashMap<(UserName, ProviderId), Refusal>>,
 }
 
 impl Fallbacks {
@@ -106,12 +118,55 @@ impl Fallbacks {
             .remove(key);
     }
 
-    /// Forget every answer of `user`.
+    /// Forget every answer and refusal of `user`.
     pub(crate) fn forget_user(&self, user: &UserName) {
         self.remembered
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|(owner, _), _| owner != user);
+        self.refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(owner, _), _| owner != user);
+    }
+
+    /// `track`'s own source refused `user`'s account as preview only.
+    pub(crate) fn note_refusal(&self, user: &UserName, track: &EntityRef) {
+        let Some(provider) = track.source.provider() else {
+            return;
+        };
+        let now = Instant::now();
+        let until = now.checked_add(REFUSED_TTL).unwrap_or(now);
+        let mut guard = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.retain(|_, refusal| now < refusal.until);
+        guard
+            .entry((user.clone(), provider.clone()))
+            .and_modify(|refusal| {
+                refusal.account_wide |= refusal.first != *track;
+                refusal.until = until;
+            })
+            .or_insert_with(|| Refusal {
+                first: track.clone(),
+                account_wide: false,
+                until,
+            });
+    }
+
+    fn is_refused(&self, user: &UserName, provider: &ProviderId) -> bool {
+        self.refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(user.clone(), provider.clone()))
+            .is_some_and(|refusal| refusal.account_wide && Instant::now() < refusal.until)
+    }
+
+    /// The account played full audio, or was linked again and may carry a
+    /// different subscription.
+    pub(crate) fn clear_refusal(&self, user: &UserName, provider: &ProviderId) {
+        self.refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(user.clone(), provider.clone()));
     }
 }
 
@@ -139,6 +194,14 @@ impl PlaybackFallback for ProvidersService {
             .fallbacks
             .recall(&(user.clone(), track.clone()))
             .and_then(|Recalled(found)| found)
+    }
+
+    fn skips_own(&self, user: &UserName, track: &EntityRef) -> bool {
+        enabled(&self.core)
+            && track
+                .source
+                .provider()
+                .is_some_and(|provider| self.core.fallbacks.is_refused(user, provider))
     }
 
     fn resolve(

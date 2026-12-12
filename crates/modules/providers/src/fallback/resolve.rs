@@ -6,7 +6,10 @@ use crate::browse;
 use crate::log_events::FALLBACK_SOURCE_FAILED;
 use crate::open;
 use crate::service::ProvidersCore;
+use std::future::{Future, poll_fn};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 use timbre_kernel::catalog::{Catalog, SearchWindow, SearchWindows, TrackKey};
 use timbre_kernel::entities::Entities;
@@ -172,45 +175,89 @@ async fn from_providers(
         text: facts.query(),
         kinds: vec![EntityKind::Track],
     };
-    for provider in eligible_providers(core, user, track.source.provider()) {
-        let page = match browse::search_within(
-            core,
-            ctx,
-            user,
-            &provider,
-            &query,
-            (SEARCH_LIMIT, 0),
-            SEARCH_TIMEOUT,
-        )
-        .await
-        {
-            Ok(page) => page,
-            Err(failure) => {
-                skipped(ctx, provider.as_str(), &*failure);
-                continue;
+    let searches = eligible_providers(core, user, track.source.provider())
+        .into_iter()
+        .map(|provider| from_provider(core, ctx, user, provider, &query, facts))
+        .collect();
+    first_in_order(searches).await
+}
+
+async fn from_provider(
+    core: &Arc<ProvidersCore>,
+    ctx: &Ctx,
+    user: &UserName,
+    provider: ProviderId,
+    query: &SearchQuery,
+    facts: &TrackFacts,
+) -> Option<ResolvedFallback> {
+    let page = match browse::search_within(
+        core,
+        ctx,
+        user,
+        &provider,
+        query,
+        (SEARCH_LIMIT, 0),
+        SEARCH_TIMEOUT,
+    )
+    .await
+    {
+        Ok(page) => page,
+        Err(failure) => {
+            skipped(ctx, provider.as_str(), &*failure);
+            return None;
+        }
+    };
+    let mut ranked: Vec<(Verdict, EntityRef)> = page
+        .items
+        .items
+        .iter()
+        .filter_map(|item| judge(facts, item).map(|v| (v, item.entity_ref.clone())))
+        .collect();
+    ranked.sort_by_key(|(verdict, _)| std::cmp::Reverse(verdict.score));
+    for (verdict, candidate) in ranked.into_iter().take(PROBED_PER_PROVIDER) {
+        match open::probe_head(core, ctx, user, &candidate, &[]).await {
+            Ok(StreamHead::Bytes(_) | StreamHead::Timed { .. }) => {
+                return Some(ResolvedFallback {
+                    target: FallbackTarget::Remote { track: candidate },
+                    match_method: verdict.method,
+                });
             }
-        };
-        let mut ranked: Vec<(Verdict, EntityRef)> = page
-            .items
-            .items
-            .iter()
-            .filter_map(|item| judge(facts, item).map(|v| (v, item.entity_ref.clone())))
-            .collect();
-        ranked.sort_by_key(|(verdict, _)| std::cmp::Reverse(verdict.score));
-        for (verdict, candidate) in ranked.into_iter().take(PROBED_PER_PROVIDER) {
-            match open::probe_head(core, ctx, user, &candidate, &[]).await {
-                Ok(StreamHead::Bytes(_) | StreamHead::Timed { .. }) => {
-                    return Some(ResolvedFallback {
-                        target: FallbackTarget::Remote { track: candidate },
-                        match_method: verdict.method,
-                    });
-                }
-                Ok(StreamHead::ClientDrm(_)) => {}
-                Err(failure) => skipped(ctx, provider.as_str(), &*failure),
-            }
+            Ok(StreamHead::ClientDrm(_)) => {}
+            Err(failure) => skipped(ctx, provider.as_str(), &*failure),
         }
     }
     None
+}
+
+/// Runs every search at once and answers with the first hit in list order:
+/// a later provider that finishes sooner waits for the ones before it, and
+/// the searches after the answer are dropped.
+async fn first_in_order<F, T>(searches: Vec<F>) -> Option<T>
+where
+    F: Future<Output = Option<T>>,
+{
+    let mut running: Vec<Option<Pin<Box<F>>>> =
+        searches.into_iter().map(|f| Some(Box::pin(f))).collect();
+    let mut outcomes: Vec<Option<Option<T>>> = running.iter().map(|_| None).collect();
+    poll_fn(|cx| {
+        for (slot, outcome) in running.iter_mut().zip(outcomes.iter_mut()) {
+            if let Some(search) = slot
+                && let Poll::Ready(found) = search.as_mut().poll(cx)
+            {
+                *outcome = Some(found);
+                *slot = None;
+            }
+        }
+        for outcome in &mut outcomes {
+            match outcome {
+                None => return Poll::Pending,
+                Some(found @ Some(_)) => return Poll::Ready(found.take()),
+                Some(None) => {}
+            }
+        }
+        Poll::Ready(None)
+    })
+    .await
 }
 
 /// Ready providers other than `origin` that can search and stream for `user`,

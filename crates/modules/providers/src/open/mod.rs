@@ -18,7 +18,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use timbre_edge_crypto::sha256;
-use timbre_edge_plugin::{LocateOutcome, LocateProxied, LocateTimed};
+use timbre_edge_plugin::{LocateOutcome, LocateProxied, LocateTimed, UnavailableReason};
 use timbre_kernel::entity::EntityRef;
 use timbre_kernel::http::Chunks;
 use timbre_kernel::identity::UserName;
@@ -127,11 +127,23 @@ async fn locate_cached(
     track: &EntityRef,
     accept: &[FormatPref],
 ) -> Fallible<(LocateOutcome, Option<ResolvedHttpMeta>)> {
-    if let Some(hit) = core.locators.get(user, track) {
-        return Ok(hit);
+    let located = match core.locators.get(user, track) {
+        Some(hit) => hit,
+        None => (
+            locate_fresh(core, ctx, user, track, accept, None).await?,
+            None,
+        ),
+    };
+    if let Some(provider) = track.source.provider() {
+        match &located.0 {
+            LocateOutcome::Unavailable(UnavailableReason::PreviewOnly) => {
+                core.fallbacks.note_refusal(user, track);
+            }
+            LocateOutcome::Unavailable(_) | LocateOutcome::ClientDrm(_) => {}
+            _ => core.fallbacks.clear_refusal(user, provider),
+        }
     }
-    let outcome = locate_fresh(core, ctx, user, track, accept, None).await?;
-    Ok((outcome, None))
+    Ok(located)
 }
 
 pub(super) async fn locate_fresh(

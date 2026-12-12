@@ -62,6 +62,17 @@ where
         return serve_or_forget(&fb, track, serve(known).await, None);
     }
     let started = Instant::now();
+    if fb.port.skips_own(&fb.user, track)
+        && let Ok(Some(found)) = fb.port.resolve(ctx, &fb.user, track).await
+    {
+        logged(ctx, track, &found, started);
+        // The refusal may be stale, so a fallback that fails to play still
+        // leaves the own source its turn.
+        match serve(found).await {
+            Ok(served) => return Ok(served),
+            Err(_) => fb.port.forget(&fb.user, track),
+        }
+    }
     let failure = match own.await {
         Ok(served) => return Ok(served),
         Err(failure) if fb.port.applies_to(&*failure) => failure,
@@ -70,6 +81,11 @@ where
     let Ok(Some(found)) = fb.port.resolve(ctx, &fb.user, track).await else {
         return Err(failure);
     };
+    logged(ctx, track, &found, started);
+    serve_or_forget(&fb, track, serve(found).await, Some(failure))
+}
+
+fn logged(ctx: &Ctx, track: &EntityRef, found: &ResolvedFallback, started: Instant) {
     log!(
         ctx,
         info,
@@ -79,7 +95,6 @@ where
         match_method = found.match_method.as_str(),
         elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
     );
-    serve_or_forget(&fb, track, serve(found).await, Some(failure))
 }
 
 fn serve_or_forget<T>(

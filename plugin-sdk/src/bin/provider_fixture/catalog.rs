@@ -45,13 +45,46 @@ fn track_item(native: &str, title: &str, dur_ms: u64, num: u32, delivery: &str) 
     })
 }
 
-/// With `TIMBRE_FIXTURE_ALT_PREVIEW` set, search also lists `alt1`, a full
-/// copy of `preview1` under the same ISRC; `plays` streams it and any other
-/// value refuses it as preview only.
+/// With `TIMBRE_FIXTURE_ALT_PREVIEW` set, search also lists `alt1`, `alt2`
+/// and `alt3`, full copies of `preview1`, `preview2` and `preview3` under the
+/// same ISRCs; `plays` streams them and any other value refuses them as
+/// preview only.
 pub(crate) fn alt_preview() -> Option<bool> {
     std::env::var("TIMBRE_FIXTURE_ALT_PREVIEW")
         .ok()
         .map(|mode| mode == "plays")
+}
+
+/// Append `line` to the file named by the environment variable `var`.
+pub(crate) fn append_log(var: &str, line: &str) {
+    if let Some(path) = std::env::var_os(var) {
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .and_then(|mut log| {
+                std::io::Write::write_all(&mut log, format!("{line}\n").as_bytes())
+            });
+    }
+}
+
+/// `preview2`, `preview3` and their full copies `alt2`, `alt3`.
+fn more_previews(native: &str) -> Option<Value> {
+    let (title, num, isrc) = match native {
+        "preview2" | "alt2" => ("Fixture Second Preview Track", 11, "USFXT2600011"),
+        "preview3" | "alt3" => ("Fixture Third Preview Track", 12, "USFXT2600012"),
+        _ => return None,
+    };
+    let (dur_ms, delivery) = if native.starts_with("alt") {
+        (198_000, "bytes")
+    } else {
+        (30_000, "timed")
+    };
+    let mut item = track_item(native, title, dur_ms, num, delivery);
+    if let Some(map) = item.as_object_mut() {
+        map.insert("isrc".to_owned(), json!(isrc));
+    }
+    Some(item)
 }
 
 pub(crate) fn lookup_item(raw: &str) -> Option<Value> {
@@ -112,6 +145,7 @@ fn base_item(native: &str) -> Option<Value> {
             7,
             "bytes",
         )),
+        "preview2" | "alt2" | "preview3" | "alt3" => more_previews(native),
         "geo1" => Some(track_item(
             "geo1",
             "Fixture Geo Blocked Track",
@@ -165,15 +199,16 @@ pub(crate) fn locate_track(params: &Value) -> Result<Value, PluginError> {
         .ok_or_else(|| PluginError::invalid_request("missing track native id"))?;
     let variant_pin = param_str(params, &["variant"]);
     let seq = LOCATE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    append_log("TIMBRE_FIXTURE_LOCATE_LOG", strip_prefix(raw));
 
     match strip_prefix(raw) {
-        "alt1" if alt_preview() != Some(true) => {
+        "alt1" | "alt2" | "alt3" if alt_preview() != Some(true) => {
             Err(
                 PluginError::new("unavailable.preview_only", "track is preview only", false)
                     .with_status(409),
             )
         }
-        "t1" | "t3" | "crash_mid" | "alt1" => Ok(json!({
+        "t1" | "t3" | "crash_mid" | "alt1" | "alt2" | "alt3" => Ok(json!({
             "proxied": {
                 "size": FIXTURE_TRACK_SIZE,
                 "format": "ogg_vorbis_320",
@@ -208,7 +243,7 @@ pub(crate) fn locate_track(params: &Value) -> Result<Value, PluginError> {
             }
         })),
         "http1" | "hls1" | "hls_drm1" => locate_direct(strip_prefix(raw), variant_pin, seq),
-        "preview1" => {
+        "preview1" | "preview2" | "preview3" => {
             Err(
                 PluginError::new("unavailable.preview_only", "track is preview only", false)
                     .with_status(409),

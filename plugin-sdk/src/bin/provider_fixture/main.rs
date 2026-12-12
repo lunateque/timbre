@@ -157,15 +157,20 @@ impl FixtureProvider {
             "empty" => return Ok(ResponseOutcome::json(empty())),
             _ => {}
         }
-        if let Some(path) = std::env::var_os("TIMBRE_FIXTURE_SEARCH_LOG") {
-            let _ = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .and_then(|mut log| std::io::Write::write_all(&mut log, b"search\n"));
+        if let Some(delay) = std::env::var("TIMBRE_FIXTURE_SEARCH_DELAY_MS")
+            .ok()
+            .and_then(|ms| ms.parse::<u64>().ok())
+        {
+            for _ in 0..delay.div_ceil(20) {
+                if ctx.is_cancelled() {
+                    return Err(PluginError::cancelled());
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
         }
+        catalog::append_log("TIMBRE_FIXTURE_SEARCH_LOG", "search");
         let listed: &[&str] = if catalog::alt_preview().is_some() {
-            &["alt1", "t1", "t2", "drm1", "al1"]
+            &["alt1", "alt2", "alt3", "t1", "t2", "drm1", "al1"]
         } else {
             &["t1", "t2", "drm1", "al1"]
         };
@@ -217,7 +222,7 @@ impl FixtureProvider {
         if native == "arc1" {
             return Ok(read_archive_audio(params));
         }
-        if !matches!(native, "t1" | "crash_mid" | "alt1") {
+        if !matches!(native, "t1" | "crash_mid" | "alt1" | "alt2" | "alt3") {
             return Err(PluginError::not_found(format!(
                 "unsupported read: {native}"
             )));

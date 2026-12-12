@@ -88,6 +88,8 @@ pub(crate) struct Extra {
     /// `TIMBRE_FIXTURE_ALT_PREVIEW`: `plays` or `refuses`.
     pub(crate) alt: &'static str,
     pub(crate) requires_account: bool,
+    /// `TIMBRE_FIXTURE_SEARCH_DELAY_MS`; zero answers at once.
+    pub(crate) search_delay_ms: u64,
 }
 
 pub(crate) struct Stack {
@@ -123,20 +125,22 @@ impl Stack {
         fs::create_dir_all(&music).unwrap();
         let (bin, sha) = build_fixture();
         let mut toml = format!(
-            "[server]\ndata_dir = {:?}\n\n[library]\nroots = [{:?}]\nscan_on_start = false\nwatch = false\n\n[providers]\n{providers}\n\n[providers.plugins.fixture]\nbinary = {:?}\nsha256 = {sha:?}\nrequires_account = true\n",
+            "[server]\ndata_dir = {:?}\n\n[library]\nroots = [{:?}]\nscan_on_start = false\nwatch = false\n\n[providers]\n{providers}\n\n[providers.plugins.fixture]\nbinary = {:?}\nsha256 = {sha:?}\nrequires_account = true\n\n[providers.plugins.fixture.env]\nTIMBRE_FIXTURE_LOCATE_LOG = {:?}\n",
             data.display().to_string(),
             music.display().to_string(),
             bin.display().to_string(),
+            dir.join("locate-fixture.log").display().to_string(),
         );
         for extra in extras {
             let log = dir.join(format!("search-{}.log", extra.id));
             let _ = write!(
                 toml,
-                "\n[providers.plugins.{id}]\nbinary = {:?}\nsha256 = {sha:?}\nrequires_account = {}\n\n[providers.plugins.{id}.env]\nTIMBRE_FIXTURE_PROVIDER_ID = {id:?}\nTIMBRE_FIXTURE_ALT_PREVIEW = {:?}\nTIMBRE_FIXTURE_SEARCH_LOG = {:?}\n",
+                "\n[providers.plugins.{id}]\nbinary = {:?}\nsha256 = {sha:?}\nrequires_account = {}\n\n[providers.plugins.{id}.env]\nTIMBRE_FIXTURE_PROVIDER_ID = {id:?}\nTIMBRE_FIXTURE_ALT_PREVIEW = {:?}\nTIMBRE_FIXTURE_SEARCH_LOG = {:?}\nTIMBRE_FIXTURE_SEARCH_DELAY_MS = \"{}\"\n",
                 bin.display().to_string(),
                 extra.requires_account,
                 extra.alt,
                 log.display().to_string(),
+                extra.search_delay_ms,
                 id = extra.id,
             );
         }
@@ -211,7 +215,8 @@ impl Stack {
             })
     }
 
-    async fn link_fixture(&self) {
+    /// Link, or relink, alice's account on the primary `fixture` provider.
+    pub(crate) async fn link_fixture(&self) {
         let (st, _) = self
             .call(Method::Post, "/api/v1/providers/fixture/link", &[], b"{}")
             .await;
@@ -231,6 +236,12 @@ impl Stack {
     pub(crate) fn searches(&self, id: &str) -> usize {
         fs::read_to_string(self.dir.join(format!("search-{id}.log")))
             .map_or(0, |log| log.lines().count())
+    }
+
+    /// Times the primary `fixture` provider was asked to locate `native`.
+    pub(crate) fn locates(&self, native: &str) -> usize {
+        fs::read_to_string(self.dir.join("locate-fixture.log"))
+            .map_or(0, |log| log.lines().filter(|line| *line == native).count())
     }
 
     /// Write a copy of the FLAC fixture tagged with `tags` and scan it in.
