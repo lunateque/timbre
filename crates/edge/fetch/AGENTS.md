@@ -18,6 +18,9 @@ parser/streamer for Timbre remote providers, artwork fetching and internet radio
   ANY resolved address is forbidden, pins the first verified `SocketAddr`, and
   connects `tokio::net::TcpStream::connect(pinned_addr)` directly without
   connector-side DNS re-resolution.
+- Gives each TCP connect plus TLS handshake a 4 s attempt inside the hop
+  deadline; a stalled attempt is retried on a fresh socket to the next pinned
+  address, and the last attempt that fits gets the rest of the deadline.
 - Wraps HTTPS connections directly with `tokio-rustls` (`webpki-roots` +
   `aws-lc-rs`, explicit SNI `ServerName`) and `hyper::client::conn::http1`.
 - Follows at most 5 redirect hops (`301`, `302`, `303`, `307`, `308`),

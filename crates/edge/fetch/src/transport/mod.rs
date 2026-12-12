@@ -5,12 +5,15 @@
 //! via `tokio::net::TcpStream::connect` so no HTTP client connector can
 //! re-resolve DNS and bypass the SSRF guard.
 
+mod attempt;
 pub(crate) mod proxy;
 pub(crate) mod proxy_parse;
 
 pub(crate) use proxy::connect_via_proxy;
 pub(crate) use proxy_parse::ProxyConfig;
 pub use proxy_parse::validate_proxy_url;
+
+use attempt::{HANDSHAKE_ATTEMPT, open_pinned, open_stream};
 
 use crate::failures::FetchFailure;
 use crate::url::{ParsedHost, ParsedUrl, Scheme};
@@ -124,9 +127,8 @@ pub(crate) async fn send_pinned(
     pinned_addrs: &[SocketAddr],
     params: SendParams<'_>,
 ) -> Fallible<http::Response<Incoming>> {
-    let host_label = params.url.host_str();
-    let tcp = connect_any_pinned(pinned_addrs, &host_label, params.deadline).await?;
-    send_over_tcp(tcp, params).await
+    let stream = open_pinned(pinned_addrs, &params, HANDSHAKE_ATTEMPT).await?;
+    send_over_stream(stream, params).await
 }
 
 /// Connect through an admin-configured `http://` CONNECT or `socks5h://` proxy
@@ -135,20 +137,25 @@ pub(crate) async fn send_proxied(
     proxy: &ProxyConfig,
     params: SendParams<'_>,
 ) -> Fallible<http::Response<Incoming>> {
-    let tcp = connect_via_proxy(proxy, params.url, params.deadline).await?;
-    send_over_tcp(tcp, params).await
+    let url = params.url;
+    let stream = open_stream(&params, HANDSHAKE_ATTEMPT, |_, until| {
+        connect_via_proxy(proxy, url, until)
+    })
+    .await?;
+    send_over_stream(stream, params).await
 }
 
-async fn send_over_tcp(
+async fn wrap_tls(
     tcp: TcpStream,
-    params: SendParams<'_>,
-) -> Fallible<http::Response<Incoming>> {
+    params: &SendParams<'_>,
+    until: Instant,
+) -> Fallible<TransportStream> {
     let host_label = params.url.host_str();
-    let stream = match params.url.scheme {
-        Scheme::Http => TransportStream::Plain(tcp),
+    match params.url.scheme {
+        Scheme::Http => Ok(TransportStream::Plain(tcp)),
         Scheme::Https => {
             let server_name = build_server_name(&params.url.host, &host_label)?;
-            let tls_stream = timeout_at(params.deadline, params.tls.connect(server_name, tcp))
+            let tls_stream = timeout_at(until, params.tls.connect(server_name, tcp))
                 .await
                 .map_err(|_| {
                     FetchFailure::Timeout {
@@ -163,10 +170,16 @@ async fn send_over_tcp(
                     }
                     .boxed()
                 })?;
-            TransportStream::Tls(Box::new(tls_stream))
+            Ok(TransportStream::Tls(Box::new(tls_stream)))
         }
-    };
+    }
+}
 
+async fn send_over_stream(
+    stream: TransportStream,
+    params: SendParams<'_>,
+) -> Fallible<http::Response<Incoming>> {
+    let host_label = params.url.host_str();
     let io = TokioIo::new(stream);
     let (mut sender, conn) = timeout_at(params.deadline, hyper::client::conn::http1::handshake(io))
         .await
