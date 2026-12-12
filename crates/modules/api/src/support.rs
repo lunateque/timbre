@@ -4,23 +4,38 @@ use crate::config::Settings;
 use crate::failures::ApiFailure;
 use crate::log_events::REQUEST_FAILED;
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use timbre_edge_api::envelope;
 use timbre_edge_api::failures::WireError;
 use timbre_kernel::http::{Request, Response};
 use timbre_kernel::identity::UserName;
 use timbre_kernel::text::clean_label;
-use timbre_kernel::{BoxFuture, Ctx, Cursor, Failure, Fallible, IdScope, Port, log};
+use timbre_kernel::{
+    BoxFuture, Ctx, Cursor, Failure, Fallible, IdScope, Permit, Permits, Port, log,
+};
 
-/// Maximum concurrent cover-art operations before fast-failing with `503 api.busy`.
+/// Cover-art operations running at once; each may decode a large image.
 const MAX_CONCURRENT_ART: usize = 8;
+/// Cover-art requests parked behind the running ones before `503 api.busy`.
+/// A client loading a page of thumbnails fits well inside it.
+const MAX_QUEUED_ART: usize = 64;
+/// Longest a queued cover-art request waits for a slot before `503 api.busy`.
+const MAX_ART_WAIT: Duration = Duration::from_secs(10);
 
 /// Internal module state held via a private port.
-#[derive(Default)]
 pub(crate) struct ApiModule {
     pub(crate) settings: OnceLock<Settings>,
-    art_inflight: AtomicUsize,
+    art_permits: Permits,
+}
+
+impl Default for ApiModule {
+    fn default() -> Self {
+        Self {
+            settings: OnceLock::new(),
+            art_permits: Permits::new(MAX_CONCURRENT_ART, MAX_QUEUED_ART, MAX_ART_WAIT),
+        }
+    }
 }
 
 impl Port for ApiModule {}
@@ -35,31 +50,10 @@ impl ApiState for ApiModule {
     }
 }
 
-/// RAII concurrency permit for cover-art decoding/reading.
-pub(crate) struct ArtPermit(Arc<dyn ApiState>);
-
-impl Drop for ArtPermit {
-    fn drop(&mut self) {
-        self.0.module().art_inflight.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-pub(crate) fn try_acquire_art_permit(ctx: &Ctx) -> Option<ArtPermit> {
-    let holder = state(ctx).ok()?;
-    let counter = &holder.module().art_inflight;
-    let mut current = counter.load(Ordering::Acquire);
-    while current < MAX_CONCURRENT_ART {
-        match counter.compare_exchange_weak(
-            current,
-            current + 1,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => return Some(ArtPermit(holder)),
-            Err(observed) => current = observed,
-        }
-    }
-    None
+/// Wait for a cover-art slot; `None` when the queue is full.
+pub(crate) async fn acquire_art_permit(ctx: &Ctx) -> Option<Permit> {
+    let pending = state(ctx).ok()?.module().art_permits.acquire();
+    pending.await
 }
 
 pub(crate) fn state(ctx: &Ctx) -> Fallible<Arc<dyn ApiState>> {

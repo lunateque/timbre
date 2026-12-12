@@ -1,8 +1,8 @@
 //! Cover artwork endpoint (`getCoverArt`) with bounded size, `ETag` 304
-//! validation, private-playlist authorization, and fast-fail concurrency cap.
+//! validation, private-playlist authorization, and a queued concurrency cap.
 
 use crate::failures::SubsonicFailure;
-use crate::support::{actor, from_failure, missing, settings, try_acquire_art_permit, unavailable};
+use crate::support::{acquire_art_permit, actor, from_failure, missing, settings, unavailable};
 use crate::{remote, remote_art};
 use std::io::Read as _;
 use timbre_edge_byteserve::if_none_match_etag;
@@ -44,7 +44,7 @@ pub(crate) fn get_cover_art(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Respon
         // upscale, so a clamped request costs what the cap itself does.
         let cap = settings(&ctx).max_cover_art_size;
         let size = size.map(|s| s.min(cap));
-        let Some(permit) = try_acquire_art_permit(&ctx) else {
+        let Some(permit) = acquire_art_permit(&ctx).await else {
             return Ok(respond_error_status(
                 &ctx,
                 &req,

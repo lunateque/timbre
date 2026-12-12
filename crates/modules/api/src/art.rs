@@ -1,8 +1,8 @@
 //! Artwork serving (`GET` and `HEAD /api/v1/artwork/{id}`) with bounded size,
-//! strong `ETag` / `304`, accurate `Cache-Control`, and concurrency limiting.
+//! strong `ETag` / `304`, accurate `Cache-Control`, and a queued concurrency cap.
 
 use crate::failures::ApiFailure;
-use crate::support::{ApiError, actor, from_failure, path_param, settings, try_acquire_art_permit};
+use crate::support::{ApiError, acquire_art_permit, actor, from_failure, path_param, settings};
 use std::io::Read as _;
 use timbre_edge_api::params;
 use timbre_edge_byteserve::if_none_match_etag;
@@ -48,7 +48,7 @@ pub(crate) fn artwork(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
             Ok(value) => value.map(|s| s.min(settings(&ctx).max_cover_art_size)),
             Err(err) => return Ok(ApiError::from(err).into_response(&ctx)),
         };
-        let Some(permit) = try_acquire_art_permit(&ctx) else {
+        let Some(permit) = acquire_art_permit(&ctx).await else {
             return Ok(from_failure(&ctx, &ApiFailure::Busy));
         };
         let user = match actor(&ctx) {

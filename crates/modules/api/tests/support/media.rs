@@ -8,7 +8,7 @@
 use super::catalog::{ART_HASH_ID, StubFailure};
 use std::borrow::Cow;
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, UNIX_EPOCH};
 use timbre_kernel::artwork::{Artwork, Image, ImageBody};
@@ -174,8 +174,52 @@ impl Media for MockMedia {
     }
 }
 
+/// Holds every artwork read until opened, counting the reads parked on it.
+#[derive(Default)]
+pub(crate) struct ArtGate {
+    state: Mutex<(bool, usize)>,
+    changed: Condvar,
+}
+
+impl ArtGate {
+    pub(crate) fn close(&self) {
+        self.state.lock().unwrap().0 = true;
+    }
+
+    pub(crate) fn open(&self) {
+        self.state.lock().unwrap().0 = false;
+        self.changed.notify_all();
+    }
+
+    /// Wait until `count` reads are parked, or `None` after `limit`.
+    pub(crate) fn wait_parked(&self, count: usize, limit: Duration) -> Option<usize> {
+        let guard = self.state.lock().unwrap();
+        let (guard, timeout) = self
+            .changed
+            .wait_timeout_while(guard, limit, |(_, parked)| *parked < count)
+            .unwrap();
+        (!timeout.timed_out()).then_some(guard.1)
+    }
+
+    pub(crate) fn parked(&self) -> usize {
+        self.state.lock().unwrap().1
+    }
+
+    fn pass(&self) {
+        let mut guard = self.state.lock().unwrap();
+        guard.1 += 1;
+        self.changed.notify_all();
+        let mut guard = self
+            .changed
+            .wait_while(guard, |(closed, _)| *closed)
+            .unwrap();
+        guard.1 -= 1;
+    }
+}
+
 pub(crate) struct MockArtwork {
     pub(crate) last_size: Mutex<Option<u32>>,
+    pub(crate) gate: ArtGate,
     temp_files: Mutex<Vec<std::path::PathBuf>>,
 }
 
@@ -183,6 +227,7 @@ impl MockArtwork {
     pub(crate) fn new() -> Self {
         Self {
             last_size: Mutex::new(None),
+            gate: ArtGate::default(),
             temp_files: Mutex::new(Vec::new()),
         }
     }
@@ -203,6 +248,7 @@ impl Port for MockArtwork {}
 impl Artwork for MockArtwork {
     fn image(&self, _: &Ctx, art_id: &str, size: Option<u32>) -> Fallible<Image> {
         *self.last_size.lock().unwrap() = size;
+        self.gate.pass();
         if art_id == ART_HASH_ID {
             return Ok(Image {
                 body: ImageBody::Bytes(b"PNGDATA".to_vec()),

@@ -6,8 +6,8 @@ use crate::live::LiveSearch;
 use crate::remote;
 use crate::token::TokenKey;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use timbre_edge_subsonic::convert::track_to_child;
 use timbre_edge_subsonic::enrich::Enrichment;
 use timbre_edge_subsonic::error;
@@ -17,17 +17,21 @@ use timbre_edge_subsonic::model_media::ChildWire;
 use timbre_kernel::catalog::{Catalog, Track};
 use timbre_kernel::http::{Request, Response};
 use timbre_kernel::identity::UserName;
-use timbre_kernel::{BoxFuture, Ctx, Fallible, MAX_PAGE_LIMIT, PageRequest, Port};
+use timbre_kernel::{BoxFuture, Ctx, Fallible, MAX_PAGE_LIMIT, PageRequest, Permit, Permits, Port};
 
-/// Maximum concurrent cover-art operations accepted before fast-failing with 503
-/// so thumbnail bursts cannot saturate the blocking thread pool.
+/// Cover-art operations running at once, so thumbnail bursts cannot saturate
+/// the blocking thread pool.
 const MAX_CONCURRENT_ART: usize = 8;
+/// Cover-art requests parked behind the running ones before a 503.
+const MAX_QUEUED_ART: usize = 64;
+/// Longest a queued cover-art request waits for a slot before a 503.
+const MAX_ART_WAIT: Duration = Duration::from_secs(10);
 
 pub(crate) struct SubsonicModule {
     pub(crate) settings: OnceLock<Settings>,
     pub(crate) token_key: OnceLock<TokenKey>,
     pub(crate) live: LiveSearch,
-    art_inflight: AtomicUsize,
+    art_permits: Permits,
 }
 
 impl Default for SubsonicModule {
@@ -36,37 +40,17 @@ impl Default for SubsonicModule {
             settings: OnceLock::new(),
             token_key: OnceLock::new(),
             live: LiveSearch::default(),
-            art_inflight: AtomicUsize::new(0),
+            art_permits: Permits::new(MAX_CONCURRENT_ART, MAX_QUEUED_ART, MAX_ART_WAIT),
         }
     }
 }
 
 impl Port for SubsonicModule {}
 
-pub(crate) struct ArtPermit(Arc<dyn SubsonicState>);
-
-impl Drop for ArtPermit {
-    fn drop(&mut self) {
-        self.0.module().art_inflight.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-pub(crate) fn try_acquire_art_permit(ctx: &Ctx) -> Option<ArtPermit> {
-    let holder = state(ctx).ok()?;
-    let counter = &holder.module().art_inflight;
-    let mut current = counter.load(Ordering::Acquire);
-    while current < MAX_CONCURRENT_ART {
-        match counter.compare_exchange_weak(
-            current,
-            current + 1,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => return Some(ArtPermit(holder)),
-            Err(observed) => current = observed,
-        }
-    }
-    None
+/// Wait for a cover-art slot; `None` when the queue is full.
+pub(crate) async fn acquire_art_permit(ctx: &Ctx) -> Option<Permit> {
+    let pending = state(ctx).ok()?.module().art_permits.acquire();
+    pending.await
 }
 
 pub(crate) trait SubsonicState: Port {
