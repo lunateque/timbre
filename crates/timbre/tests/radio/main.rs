@@ -110,11 +110,14 @@ fn listeners_share_one_upstream_and_hear_only_audio() {
         let mut whole = head;
         whole.extend_from_slice(&rest);
         assert_eq!(whole, expected(0, whole.len()));
-        let start = whole
-            .windows(64)
-            .position(|window| window == &joined[..64])
-            .expect("the second listener hears the same stream");
-        assert_eq!(&whole[start..start + joined.len()], joined.as_slice());
+        // The test signal is nearly periodic, so a short prefix can match at
+        // the wrong offset; look for the whole joined stretch.
+        assert!(
+            whole
+                .windows(joined.len())
+                .any(|window| window == joined.as_slice()),
+            "the second listener hears a contiguous stretch of the same stream"
+        );
 
         assert_eq!(server.counters.live_accepted.load(Ordering::SeqCst), 1);
         assert_eq!(server.counters.asked_for_metadata.load(Ordering::SeqCst), 1);
