@@ -348,7 +348,8 @@ fn real_fixture_link_search_head_stream_and_unlink_signal() {
             .search(&ctx, &alice, &fixture, SearchQuery::any_kind("demo"), 10, 0)
             .await
             .expect_err("requires link");
-        assert_eq!(unauthed.status(), 401);
+        assert_eq!(unauthed.status(), 409);
+        assert_eq!(unauthed.code().as_str(), "providers.relink_required");
 
         let start = providers
             .begin_link(&ctx, &alice, &fixture, Some("oauth_pkce"), None)

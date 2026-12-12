@@ -143,12 +143,12 @@ impl Failure for ProvidersFailure {
             Self::InvalidConfig(_) | Self::BadRequest(_) => 400,
             Self::UnknownProvider(_) | Self::NotFound(_) => 404,
             Self::Unavailable(_) | Self::VaultUnavailable(_) | Self::Busy => 503,
-            Self::RelinkRequired(_) => 401,
             Self::Forbidden => 403,
             Self::NotSupported(_) => 501,
             Self::ArtFetchFailed(_) | Self::UpstreamError(_) => 502,
             Self::TrackUnavailable { reason } => reason.http_status(),
-            Self::FormatChanged(_) => 409,
+            // `401` belongs to Timbre's own auth; a client would sign out.
+            Self::RelinkRequired(_) | Self::FormatChanged(_) => 409,
         }
     }
 

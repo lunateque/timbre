@@ -90,6 +90,9 @@ non-secret settings are shown to managers only.
 
 - `providers.fallback_source_failed` (debug): a fallback source could not
   be searched or a candidate could not play (`source`, `code`).
+- `providers.fallback_unresolved` (info): one per fallback search that found
+  nothing (`track`, `sources` as `source=reason` pairs: `no_match`,
+  `client_drm` or the failure code).
 
 ## Failures
 

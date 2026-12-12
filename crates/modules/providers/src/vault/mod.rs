@@ -159,7 +159,7 @@ impl Vault {
     /// Decrypt `(user, provider)`'s stored credential for an outgoing plugin RPC.
     ///
     /// Returns `Ok(None)` when the user has not linked this provider. Returns
-    /// `providers.relink_required` (`401`) if the stored blob fails AEAD
+    /// `providers.relink_required` (`409`) if the stored blob fails AEAD
     /// authentication or `providers.vault_unavailable` if the key is missing.
     pub(crate) fn load_credential(
         &self,

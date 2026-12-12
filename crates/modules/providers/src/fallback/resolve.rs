@@ -3,7 +3,7 @@
 
 use super::matching::{Candidate, TrackFacts, Verdict, assess};
 use crate::browse;
-use crate::log_events::FALLBACK_SOURCE_FAILED;
+use crate::log_events::{FALLBACK_SOURCE_FAILED, FALLBACK_UNRESOLVED};
 use crate::open;
 use crate::service::ProvidersCore;
 use std::future::{Future, poll_fn};
@@ -26,6 +26,7 @@ const SEARCH_LIMIT: usize = 10;
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(4);
 /// Best-scored candidates of one provider whose stream is probed.
 const PROBED_PER_PROVIDER: usize = 3;
+const NO_MATCH: &str = "no_match";
 
 pub(super) async fn resolve(
     core: &Arc<ProvidersCore>,
@@ -34,12 +35,42 @@ pub(super) async fn resolve(
     track: &EntityRef,
 ) -> Fallible<Option<ResolvedFallback>> {
     let Some(facts) = track_facts(core, ctx, user, track).await else {
+        unresolved(ctx, track, &["track=no_metadata".to_owned()]);
         return Ok(None);
     };
-    if let Some(found) = from_library(ctx, &facts).await? {
-        return Ok(Some(found));
+    let mut misses = Vec::new();
+    match from_library(ctx, &facts).await? {
+        Some(Ok(found)) => return Ok(Some(found)),
+        Some(Err(miss)) => misses.push(miss),
+        None => {}
     }
-    Ok(from_providers(core, ctx, user, track, &facts).await)
+    match from_providers(core, ctx, user, track, &facts).await {
+        Ok(found) => Ok(Some(found)),
+        Err(more) => {
+            misses.extend(more);
+            unresolved(ctx, track, &misses);
+            Ok(None)
+        }
+    }
+}
+
+/// `source=reason` of a source that gave no playable copy.
+fn miss(source: &str, reason: &str) -> String {
+    format!("{source}={reason}")
+}
+
+fn unresolved(ctx: &Ctx, track: &EntityRef, misses: &[String]) {
+    log!(
+        ctx,
+        info,
+        FALLBACK_UNRESOLVED,
+        track = track.encode_wire(),
+        sources = if misses.is_empty() {
+            "none".to_owned()
+        } else {
+            misses.join(" ")
+        }
+    );
 }
 
 /// Metadata of `track` from memory, then stored entities, then the
@@ -99,7 +130,11 @@ async fn stored_snapshot(ctx: &Ctx, user: &UserName, track: &EntityRef) -> Optio
         .map(|entity| entity.snapshot.clone())
 }
 
-async fn from_library(ctx: &Ctx, facts: &TrackFacts) -> Fallible<Option<ResolvedFallback>> {
+/// `None` when there is no library to ask.
+async fn from_library(
+    ctx: &Ctx,
+    facts: &TrackFacts,
+) -> Fallible<Option<Result<ResolvedFallback, String>>> {
     let Some(catalog) = ctx.ports().get::<dyn Catalog>() else {
         return Ok(None);
     };
@@ -108,13 +143,14 @@ async fn from_library(ctx: &Ctx, facts: &TrackFacts) -> Fallible<Option<Resolved
     let found = ctx
         .blocking(move || library_match(&work_ctx, &*catalog, &facts))
         .await?;
-    match found {
-        Ok(found) => Ok(found),
+    Ok(Some(match found {
+        Ok(Some(found)) => Ok(found),
+        Ok(None) => Err(miss(LIBRARY_SOURCE, NO_MATCH)),
         Err(failure) => {
             skipped(ctx, LIBRARY_SOURCE, &*failure);
-            Ok(None)
+            Err(miss(LIBRARY_SOURCE, failure.code().as_str()))
         }
-    }
+    }))
 }
 
 fn library_match(
@@ -170,7 +206,7 @@ async fn from_providers(
     user: &UserName,
     track: &EntityRef,
     facts: &TrackFacts,
-) -> Option<ResolvedFallback> {
+) -> Result<ResolvedFallback, Vec<String>> {
     let query = SearchQuery {
         text: facts.query(),
         kinds: vec![EntityKind::Track],
@@ -189,7 +225,7 @@ async fn from_provider(
     provider: ProviderId,
     query: &SearchQuery,
     facts: &TrackFacts,
-) -> Option<ResolvedFallback> {
+) -> Result<ResolvedFallback, String> {
     let page = match browse::search_within(
         core,
         ctx,
@@ -204,7 +240,7 @@ async fn from_provider(
         Ok(page) => page,
         Err(failure) => {
             skipped(ctx, provider.as_str(), &*failure);
-            return None;
+            return Err(miss(provider.as_str(), failure.code().as_str()));
         }
     };
     let mut ranked: Vec<(Verdict, EntityRef)> = page
@@ -214,31 +250,36 @@ async fn from_provider(
         .filter_map(|item| judge(facts, item).map(|v| (v, item.entity_ref.clone())))
         .collect();
     ranked.sort_by_key(|(verdict, _)| std::cmp::Reverse(verdict.score));
+    let mut reason = NO_MATCH;
     for (verdict, candidate) in ranked.into_iter().take(PROBED_PER_PROVIDER) {
         match open::probe_head(core, ctx, user, &candidate, &[]).await {
             Ok(StreamHead::Bytes(_) | StreamHead::Timed { .. }) => {
-                return Some(ResolvedFallback {
+                return Ok(ResolvedFallback {
                     target: FallbackTarget::Remote { track: candidate },
                     match_method: verdict.method,
                 });
             }
-            Ok(StreamHead::ClientDrm(_)) => {}
-            Err(failure) => skipped(ctx, provider.as_str(), &*failure),
+            Ok(StreamHead::ClientDrm(_)) => reason = "client_drm",
+            Err(failure) => {
+                skipped(ctx, provider.as_str(), &*failure);
+                reason = failure.code().as_str();
+            }
         }
     }
-    None
+    Err(miss(provider.as_str(), reason))
 }
 
 /// Runs every search at once and answers with the first hit in list order:
 /// a later provider that finishes sooner waits for the ones before it, and
-/// the searches after the answer are dropped.
-async fn first_in_order<F, T>(searches: Vec<F>) -> Option<T>
+/// the searches after the answer are dropped. Without a hit, every miss in
+/// list order.
+async fn first_in_order<F, T, E>(searches: Vec<F>) -> Result<T, Vec<E>>
 where
-    F: Future<Output = Option<T>>,
+    F: Future<Output = Result<T, E>>,
 {
     let mut running: Vec<Option<Pin<Box<F>>>> =
         searches.into_iter().map(|f| Some(Box::pin(f))).collect();
-    let mut outcomes: Vec<Option<Option<T>>> = running.iter().map(|_| None).collect();
+    let mut outcomes: Vec<Option<Result<T, E>>> = running.iter().map(|_| None).collect();
     poll_fn(|cx| {
         for (slot, outcome) in running.iter_mut().zip(outcomes.iter_mut()) {
             if let Some(search) = slot
@@ -251,11 +292,21 @@ where
         for outcome in &mut outcomes {
             match outcome {
                 None => return Poll::Pending,
-                Some(found @ Some(_)) => return Poll::Ready(found.take()),
-                Some(None) => {}
+                Some(Ok(_)) => {
+                    if let Some(Ok(found)) = outcome.take() {
+                        return Poll::Ready(Ok(found));
+                    }
+                }
+                Some(Err(_)) => {}
             }
         }
-        Poll::Ready(None)
+        Poll::Ready(Err(outcomes
+            .iter_mut()
+            .filter_map(|outcome| match outcome.take() {
+                Some(Err(miss)) => Some(miss),
+                _ => None,
+            })
+            .collect()))
     })
     .await
 }

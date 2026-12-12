@@ -39,6 +39,7 @@ timbre-edge-crypto.workspace = true
 timbre-edge-fetch.workspace = true
 timbre-edge-subsonic.workspace = true
 timbre-edge-tags = { workspace = true, features = ["fixtures"] }
+timbre-kernel = { workspace = true, features = ["testing"] }
 
 [features]
 default = ["activity", "api", "audit", "auth", "auth_guard", "entities", "folders", "hello", "library", "mirror", "playlists", "providers", "radio", "stream", "subsonic", "subsonic_legacy"]

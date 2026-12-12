@@ -175,7 +175,7 @@ fn account_optional_plugin_serves_metadata_and_discovery_without_a_link() {
             .write(&ctx, &alice, &fixture, like)
             .await
             .expect_err("writes need a linked account");
-        assert_eq!(err.status(), 401);
+        assert_eq!(err.status(), 409);
     });
 }
 
@@ -194,7 +194,7 @@ fn legacy_plugin_rejects_new_operations_and_still_requires_a_link() {
             .search(&ctx, &alice, &fixture, SearchQuery::any_kind("x"), 10, 0)
             .await
             .expect_err("oauth plugin without account_optional");
-        assert_eq!(err.status(), 401);
+        assert_eq!(err.status(), 409);
 
         let err = discovery
             .lyrics(&ctx, &alice, track("t1"))

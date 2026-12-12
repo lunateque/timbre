@@ -56,4 +56,7 @@ None.
 `plugin.protocol_error`, `plugin.checksum_mismatch`, `plugin.invalid_config`,
 `plugin.spawn_failed`, `plugin.handshake_failed`, `plugin.timeout`,
 `plugin.cancelled`, `plugin.busy`, `plugin.unavailable`, `plugin.failed`,
-`plugin.rpc_error`, `plugin.not_found`, `plugin.io_error`.
+`plugin.rpc_error`, `plugin.not_found`, `plugin.io_error`,
+`plugin.relink_required` (`409`: the plugin answered `401`, its upstream
+rejected the account's credential; `401` stays reserved for Timbre's own
+auth).

@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use timbre_edge_api::serde_json::{self, Value};
 use timbre_edge_config::Config;
 use timbre_edge_crypto::sha256;
@@ -22,7 +22,8 @@ use timbre_edge_tags::fixtures::{VorbisComments, WriteOptions, write};
 use timbre_kernel::http::{Body, Method, Request, Response};
 use timbre_kernel::route::RouteMatch;
 use timbre_kernel::signals::DeviceIssued;
-use timbre_kernel::{Ctx, Fallible, Kernel, LogFilter, Logger, Port, Resources, Runtime};
+use timbre_kernel::testing::Shared;
+use timbre_kernel::{Ctx, Fallible, Format, Kernel, LogFilter, Logger, Port, Resources, Runtime};
 
 const TONE_FLAC: &[u8] = include_bytes!("../../../edge/tags/tests/fixtures/tone.flac");
 
@@ -98,6 +99,7 @@ pub(crate) struct Stack {
     alice: String,
     music: PathBuf,
     dir: PathBuf,
+    log: Shared,
 }
 
 impl Drop for Stack {
@@ -159,8 +161,14 @@ impl Stack {
         reg.provide(Arc::clone(&captured)).unwrap();
         reg.on::<DeviceIssued>(capture_secret);
         let runtime = TokioRuntime::current();
+        let log = Shared::default();
         let kernel = reg.finish_with_resources(
-            Logger::stdout(LogFilter::parse("warn").unwrap_or_default()),
+            Logger::new(
+                LogFilter::parse("info").unwrap(),
+                Format::Json,
+                Box::new(log.clone()),
+                SystemTime::now,
+            ),
             Arc::clone(&runtime) as Arc<dyn Runtime>,
             resources,
         );
@@ -184,6 +192,7 @@ impl Stack {
             alice,
             music,
             dir,
+            log,
         };
         stack.wait_ready(1 + extras.len()).await;
         stack.link_fixture().await;
@@ -230,6 +239,12 @@ impl Stack {
             )
             .await;
         assert_eq!(st, 200);
+    }
+
+    /// Log lines of `event` written so far.
+    pub(crate) fn logged(&self, event: &str) -> Vec<String> {
+        assert!(self.kernel.flush_log(), "log sink did not catch up");
+        self.log.lines_for(event)
     }
 
     /// Searches the provider `id` has answered.

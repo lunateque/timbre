@@ -98,7 +98,7 @@ impl ProvidersCore {
         .await?
     }
 
-    /// Load `(user, provider)`'s credential and fail with `401 providers.relink_required`
+    /// Load `(user, provider)`'s credential and fail with `409 providers.relink_required`
     /// when the provider requires a linked account and the user has none.
     pub(crate) async fn require_account_if_needed(
         self: &Arc<Self>,

@@ -34,6 +34,9 @@ pub const IO_ERROR: FailureCode = FailureCode::new("plugin.io_error");
 pub const AUTH_PENDING: FailureCode = FailureCode::new("plugin.auth_pending");
 /// A device flow is polled too often; wait longer before the next poll.
 pub const AUTH_SLOW_DOWN: FailureCode = FailureCode::new("plugin.auth_slow_down");
+/// The plugin's upstream rejected its credential (`401` from the plugin):
+/// the provider account must be linked again.
+pub const RELINK_REQUIRED: FailureCode = FailureCode::new("plugin.relink_required");
 
 /// Specific `timbre-provider-v1` wire or flow-control contract violation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -260,6 +263,7 @@ impl Failure for PluginFailure {
             Self::RpcError { remote_code, .. } if remote_code == "not_found" => NOT_FOUND,
             Self::RpcError { remote_code, .. } if is_pending(remote_code) => AUTH_PENDING,
             Self::RpcError { remote_code, .. } if is_slow_down(remote_code) => AUTH_SLOW_DOWN,
+            Self::RpcError { status: 401, .. } => RELINK_REQUIRED,
             Self::RpcError { .. } => RPC_ERROR,
             Self::IoError { .. } => IO_ERROR,
         }
@@ -275,11 +279,12 @@ impl Failure for PluginFailure {
             Self::Busy { .. } | Self::Unavailable { .. } | Self::Failed { .. } => 503,
             Self::Timeout { .. } => 504,
             Self::Cancelled { .. } => 499,
-            Self::RpcError { remote_code, .. }
-                if is_pending(remote_code) || is_slow_down(remote_code) =>
-            {
-                409
-            }
+            // A client reads `401` as its own Timbre session ending.
+            Self::RpcError {
+                remote_code,
+                status,
+                ..
+            } if is_pending(remote_code) || is_slow_down(remote_code) || *status == 401 => 409,
             Self::RpcError { status, .. } => {
                 if (400..=599).contains(status) {
                     *status
@@ -372,5 +377,13 @@ mod tests {
         let other = rpc("denied", 403);
         assert_eq!(other.code(), RPC_ERROR);
         assert_eq!(other.status(), 403);
+    }
+
+    #[test]
+    fn an_upstream_auth_rejection_asks_for_a_relink_without_answering_401() {
+        let failure = rpc("unauthorized", 401);
+        assert_eq!(failure.code(), RELINK_REQUIRED);
+        assert_eq!(failure.status(), 409);
+        assert_eq!(failure.public_message(), "waiting");
     }
 }

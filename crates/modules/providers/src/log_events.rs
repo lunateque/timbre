@@ -45,3 +45,7 @@ pub const RELOADED: LogEvent = LogEvent::new("providers.reloaded");
 pub const CONFIG_UNREADABLE: LogEvent = LogEvent::new("providers.config_unreadable");
 /// A fallback source could not be searched or a candidate could not play.
 pub const FALLBACK_SOURCE_FAILED: LogEvent = LogEvent::new("providers.fallback_source_failed");
+/// A search for a fallback found no playable copy: `sources` lists every
+/// source asked as `source=reason` (`no_match`, `client_drm` or a failure
+/// code).
+pub const FALLBACK_UNRESOLVED: LogEvent = LogEvent::new("providers.fallback_unresolved");

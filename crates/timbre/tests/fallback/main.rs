@@ -13,6 +13,7 @@ use harness::{Extra, Stack, drain, fixture_pattern_byte, header};
 use std::time::{Duration, Instant};
 use timbre_edge_runtime::TokioRuntime;
 use timbre_kernel::http::Method;
+use timbre_kernel::testing::json_string_field;
 
 const PREVIEW: &str = "/api/v1/stream/fixture~preview1";
 const SECOND_PREVIEW: &str = "/api/v1/stream/fixture~preview2";
@@ -155,6 +156,46 @@ fn with_fallback_off_the_own_refusal_is_returned() {
             "providers.track_unavailable"
         );
         assert_eq!(stack.searches("backup"), 0);
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_unresolved_fallback_logs_why_each_source_missed_once() {
+    TokioRuntime::block_on(async {
+        let stack = Stack::new(
+            "unresolved",
+            "",
+            &[Extra {
+                id: "decoy",
+                alt: "refuses",
+                requires_account: false,
+                search_delay_ms: 0,
+            }],
+        )
+        .await;
+        for _ in 0..2 {
+            let (status, body) = stack.call(Method::Get, PREVIEW, &[], b"").await;
+            assert_eq!(status, 409);
+            assert_eq!(
+                body.pointer("/error/code").unwrap(),
+                "providers.track_unavailable"
+            );
+        }
+        let lines = stack.logged("providers.fallback_unresolved");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(
+            json_string_field(&lines[0], "level").as_deref(),
+            Some("info")
+        );
+        assert_eq!(
+            json_string_field(&lines[0], "track").as_deref(),
+            Some("fixture~preview1")
+        );
+        assert_eq!(
+            json_string_field(&lines[0], "sources").as_deref(),
+            Some("library=no_match decoy=providers.track_unavailable")
+        );
     })
     .unwrap();
 }
