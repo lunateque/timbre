@@ -30,6 +30,10 @@ pub const RPC_ERROR: FailureCode = FailureCode::new("plugin.rpc_error");
 pub const NOT_FOUND: FailureCode = FailureCode::new("plugin.not_found");
 /// Pipe or filesystem I/O failure talking to the plugin process.
 pub const IO_ERROR: FailureCode = FailureCode::new("plugin.io_error");
+/// A device flow is waiting for the user to confirm; poll again.
+pub const AUTH_PENDING: FailureCode = FailureCode::new("plugin.auth_pending");
+/// A device flow is polled too often; wait longer before the next poll.
+pub const AUTH_SLOW_DOWN: FailureCode = FailureCode::new("plugin.auth_slow_down");
 
 /// Specific `timbre-provider-v1` wire or flow-control contract violation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -254,6 +258,8 @@ impl Failure for PluginFailure {
             Self::Unavailable { .. } => UNAVAILABLE,
             Self::Failed { .. } => FAILED,
             Self::RpcError { remote_code, .. } if remote_code == "not_found" => NOT_FOUND,
+            Self::RpcError { remote_code, .. } if is_pending(remote_code) => AUTH_PENDING,
+            Self::RpcError { remote_code, .. } if is_slow_down(remote_code) => AUTH_SLOW_DOWN,
             Self::RpcError { .. } => RPC_ERROR,
             Self::IoError { .. } => IO_ERROR,
         }
@@ -269,6 +275,11 @@ impl Failure for PluginFailure {
             Self::Busy { .. } | Self::Unavailable { .. } | Self::Failed { .. } => 503,
             Self::Timeout { .. } => 504,
             Self::Cancelled { .. } => 499,
+            Self::RpcError { remote_code, .. }
+                if is_pending(remote_code) || is_slow_down(remote_code) =>
+            {
+                409
+            }
             Self::RpcError { status, .. } => {
                 if (400..=599).contains(status) {
                     *status
@@ -311,6 +322,18 @@ const MAX_SHARED_MESSAGE_CHARS: usize = 240;
 /// Whether a plugin's own error message may reach the client: an actionable
 /// status and one short line of plain text with no link, since signed CDN
 /// URLs and stack traces must never leave the server.
+/// Device flow codes, in the SDK's spelling and the OAuth one.
+fn is_pending(code: &str) -> bool {
+    matches!(
+        code,
+        "auth_pending" | "auth.pending" | "authorization_pending"
+    )
+}
+
+fn is_slow_down(code: &str) -> bool {
+    matches!(code, "auth_slow_down" | "auth.slow_down" | "slow_down")
+}
+
 fn shareable(status: u16, message: &str) -> bool {
     let trimmed = message.trim();
     SHAREABLE_STATUSES.contains(&status)
@@ -319,4 +342,35 @@ fn shareable(status: u16, message: &str) -> bool {
         && !trimmed.chars().any(char::is_control)
         && !trimmed.contains("://")
         && !trimmed.contains('{')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rpc(code: &str, status: u16) -> PluginFailure {
+        PluginFailure::RpcError {
+            remote_code: code.to_owned(),
+            status,
+            message: "waiting".to_owned(),
+            retryable: true,
+        }
+    }
+
+    #[test]
+    fn device_flow_codes_become_409_whatever_status_the_plugin_sent() {
+        for (code, expected) in [
+            ("auth_pending", AUTH_PENDING),
+            ("authorization_pending", AUTH_PENDING),
+            ("auth.slow_down", AUTH_SLOW_DOWN),
+            ("slow_down", AUTH_SLOW_DOWN),
+        ] {
+            let failure = rpc(code, 400);
+            assert_eq!(failure.code(), expected, "{code}");
+            assert_eq!(failure.status(), 409, "{code}");
+        }
+        let other = rpc("denied", 403);
+        assert_eq!(other.code(), RPC_ERROR);
+        assert_eq!(other.status(), 403);
+    }
 }

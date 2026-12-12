@@ -20,6 +20,7 @@ mod ops_parse;
 mod ops_parse_tests;
 pub mod protocol;
 pub mod rpc;
+pub mod setup;
 pub mod stderr;
 pub mod supervisor;
 pub mod transport;
@@ -45,6 +46,7 @@ pub use protocol::{
     WireDelivery,
 };
 pub use rpc::{CredentialsCallback, DataStream, ErrEnvelope, PluginAccount, ReqEnvelope};
+pub use setup::{WireAuthHint, WireCaptureKind, WireConfigField, WireRequirement};
 pub use stderr::{MAX_STDERR_LINE_BYTES, STDERR_RATE_LIMIT_PER_SEC, StderrRateLimiter};
 pub use supervisor::{
     BoxAsyncRead, BoxAsyncWrite, ChildHandle, CommandLauncher, PluginClient, PluginConfig,

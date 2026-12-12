@@ -1,5 +1,6 @@
 //! Typed `timbre-provider-v1` JSON message payloads.
 
+use crate::setup::{AuthHint, ConfigFieldSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::fmt;
@@ -106,6 +107,13 @@ pub struct PluginHello {
     /// `auth_kind` offers linking (linking then adds personal collections).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub account_optional: bool,
+    /// Settings read from the environment that an operator can set from a
+    /// client; see [`crate::setup`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub config_fields: Vec<ConfigFieldSpec>,
+    /// Interactive link flows, preferred first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auth_hints: Vec<AuthHint>,
 }
 
 /// Per-user provider account credentials attached to a [`Request`].
@@ -219,6 +227,24 @@ impl PluginError {
         Self::new("unavailable", message, true).with_status(503)
     }
 
+    /// Build the retryable `"auth_pending"` (`409`) error a device flow's
+    /// `account.complete_link` answers until the user confirms.
+    pub fn auth_pending() -> Self {
+        Self::new("auth_pending", "waiting for the user to confirm", true).with_status(409)
+    }
+
+    /// Build the retryable `"auth_slow_down"` (`409`) error asking the client
+    /// to poll a device flow less often.
+    pub fn auth_slow_down() -> Self {
+        Self::new("auth_slow_down", "polling too fast", true).with_status(409)
+    }
+
+    /// Build a non-retryable `"config_missing"` (`503`) error for an
+    /// operation that needs a setting the operator has not set.
+    pub fn config_missing(key: &str) -> Self {
+        Self::new("config_missing", format!("{key} is not set"), false).with_status(503)
+    }
+
     /// Build a non-retryable `"internal"` (`500`) error.
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new("internal", message, false).with_status(500)
@@ -297,6 +323,8 @@ mod tests {
             capabilities: vec![Capability::Search, Capability::Read],
             fetch_hosts: vec!["cdn.fixture.invalid".to_owned()],
             account_optional: false,
+            config_fields: vec![ConfigFieldSpec::new("TIMBRE_FIXTURE_TOKEN", "Token").secret()],
+            auth_hints: vec![AuthHint::PasteSecret { instructions: None }],
         };
         let encoded = serde_json::to_string(&hello).unwrap();
         let decoded: PluginHello = serde_json::from_str(&encoded).unwrap();

@@ -15,7 +15,9 @@ use std::pin::Pin;
 use std::time::Duration;
 
 mod discovery;
+mod setup;
 pub use discovery::*;
+pub use setup::*;
 
 /// Metadata describing a random-access [`ByteSource`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,6 +163,8 @@ pub enum ProviderHealth {
     Degraded,
     /// Crash loop exceeded threshold; operator intervention required.
     Failed,
+    /// Turned off by the operator; no process runs.
+    Disabled,
 }
 
 impl ProviderHealth {
@@ -171,6 +175,7 @@ impl ProviderHealth {
             Self::Starting => "starting",
             Self::Degraded => "degraded",
             Self::Failed => "failed",
+            Self::Disabled => "disabled",
         }
     }
 }
@@ -279,13 +284,15 @@ pub trait Providers: Port {
     /// Inspect health and per-user account status of every configured provider.
     fn status(&self, ctx: &Ctx, user: &UserName) -> BoxFuture<Fallible<Vec<ProviderStatus>>>;
 
-    /// Begin linking a user account for `provider`.
+    /// Begin linking a user account for `provider`. `redirect_uri` is a
+    /// loopback URI the client listens on for an authorization code flow.
     fn begin_link(
         &self,
         ctx: &Ctx,
         user: &UserName,
         provider: &ProviderId,
         method: Option<&str>,
+        redirect_uri: Option<&str>,
     ) -> BoxFuture<Fallible<LinkStart>>;
 
     /// Complete account linking and persist encrypted credentials in the vault.

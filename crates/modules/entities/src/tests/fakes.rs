@@ -165,6 +165,7 @@ impl Providers for StubProviders {
         _: &UserName,
         _: &ProviderId,
         _: Option<&str>,
+        _: Option<&str>,
     ) -> BoxFuture<Fallible<LinkStart>> {
         Box::pin(async { unreachable!() })
     }

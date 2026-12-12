@@ -9,6 +9,7 @@
 
 mod catalog;
 mod discovery;
+mod setup;
 
 use catalog::{
     ARCHIVE_AUDIO, DEFAULT_CRASH_OFFSET, DEFAULT_TIMED_BYTES, FIXTURE_TRACK_SIZE, catalog_items,
@@ -137,6 +138,7 @@ fn capabilities() -> Vec<Capability> {
 
 impl FixtureProvider {
     fn handle_search(ctx: &RequestCtx, params: &Value) -> Result<ResponseOutcome, PluginError> {
+        setup::require_token()?;
         let empty = || json!({"items": [], "total": 0, "has_more": false, "degraded": null});
         match param_str(params, &["query"]).unwrap_or_default() {
             "crash" => std::process::exit(42),
@@ -238,33 +240,6 @@ impl FixtureProvider {
         }))
     }
 
-    fn handle_begin_link(params: &Value) -> ResponseOutcome {
-        match param_str(params, &["method"]).unwrap_or("oauth_pkce") {
-            "device_code" => ResponseOutcome::json(json!({
-                "kind": "device_code", "verification_url": "https://fixture.invalid/device",
-                "user_code": "FIXT-1234", "expires_in_secs": 300, "poll_token": "fixture-poll-1"
-            })),
-            "token" => ResponseOutcome::json(json!({
-                "kind": "token_prompt", "instructions": "Paste a fixture token"
-            })),
-            _ => ResponseOutcome::json(json!({
-                "kind": "oauth_url",
-                "url": "https://fixture.invalid/oauth?state=fixture-state-1",
-                "state": "fixture-state-1"
-            })),
-        }
-    }
-
-    fn handle_complete_link(params: &Value) -> Result<ResponseOutcome, PluginError> {
-        let secret = param_str(params, &["secret"])
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| PluginError::invalid_request("missing link secret"))?;
-        Ok(ResponseOutcome::json(json!({
-            "account_id": "fixture-acct-1", "display": "Fixture User",
-            "generation": 1, "credential": format!("cred:{secret}")
-        })))
-    }
-
     fn handle_refresh(ctx: &RequestCtx, req: &Request) -> Result<ResponseOutcome, PluginError> {
         let account = req
             .account
@@ -324,6 +299,8 @@ impl ProviderHandler for FixtureProvider {
             capabilities: capabilities(),
             fetch_hosts: vec!["cdn.fixture.invalid".to_owned()],
             account_optional: std::env::var_os("TIMBRE_FIXTURE_ACCOUNT_OPTIONAL").is_some(),
+            config_fields: setup::config_fields(),
+            auth_hints: setup::auth_hints(),
         }
     }
 
@@ -346,8 +323,8 @@ impl ProviderHandler for FixtureProvider {
             "locate" => locate_track(&req.params).map(ResponseOutcome::json),
             "read" => Self::handle_read(&req.params),
             "timed" => Self::handle_timed(&req.params),
-            "account.begin_link" => Ok(Self::handle_begin_link(&req.params)),
-            "account.complete_link" => Self::handle_complete_link(&req.params),
+            "account.begin_link" => Ok(setup::begin_link(&req.params)),
+            "account.complete_link" => setup::complete_link(&req.params),
             "account.refresh" => Self::handle_refresh(ctx, &req),
             "art.url" => Self::handle_art_url(&req.params),
             "env.has" => Self::handle_env_has(&req.params),

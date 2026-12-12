@@ -34,6 +34,8 @@ async fn stream_id_exhaustion_emits_goaway_before_wrapping() {
             capabilities: vec![PluginCapability::Search],
             fetch_hosts: vec![],
             account_optional: false,
+            config_fields: Vec::new(),
+            auth_hints: Vec::new(),
         };
         write_frame(&mut plugin_w, &Frame::hello_plugin(&hello).unwrap())
             .await

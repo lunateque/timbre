@@ -24,6 +24,8 @@ struct ErrorEnvelope<'a> {
 struct ErrorBody<'a> {
     code: &'a str,
     message: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_after_secs: Option<u64>,
 }
 
 /// Build a `200 OK` JSON response with `Cache-Control: no-store`.
@@ -71,10 +73,34 @@ pub fn no_content() -> Response {
 /// Render a typed error envelope `{ "error": { "code", "message" } }`.
 #[must_use]
 pub fn json_error(status: u16, code: FailureCode, message: &str) -> Response {
+    error_response(status, code, message, None)
+}
+
+/// [`from_failure`] for a failure the client should retry after
+/// `retry_after_secs`: the body carries `error.retry_after_secs` and the
+/// response a `Retry-After` header.
+#[must_use]
+pub fn from_failure_retry(failure: &dyn Failure, retry_after_secs: u64) -> Response {
+    error_response(
+        failure.status(),
+        failure.code(),
+        failure.public_message(),
+        Some(retry_after_secs),
+    )
+    .with_header("retry-after", retry_after_secs.to_string().as_bytes())
+}
+
+fn error_response(
+    status: u16,
+    code: FailureCode,
+    message: &str,
+    retry_after_secs: Option<u64>,
+) -> Response {
     let payload = ErrorEnvelope {
         error: ErrorBody {
             code: code.as_str(),
             message,
+            retry_after_secs,
         },
     };
     let bytes = serde_json::to_vec(&payload).unwrap_or_else(|_| {

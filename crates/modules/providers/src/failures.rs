@@ -26,6 +26,8 @@ pub const NOT_SUPPORTED: FailureCode = FailureCode::new("providers.not_supported
 pub const BUSY: FailureCode = FailureCode::new("providers.busy");
 /// Malformed client request parameter or entity reference.
 pub const BAD_REQUEST: FailureCode = FailureCode::new("providers.bad_request");
+/// The caller lacks `providers.manage`.
+pub const FORBIDDEN: FailureCode = FailureCode::new("providers.forbidden");
 /// Remote artwork download or re-encoding failed.
 pub const ART_FETCH_FAILED: FailureCode = FailureCode::new("providers.art_fetch_failed");
 /// Requested remote track is unavailable (DRM, preview-only, geo, or removed).
@@ -62,6 +64,8 @@ pub enum ProvidersFailure {
     Busy,
     /// Invalid request parameter.
     BadRequest(&'static str),
+    /// The caller lacks `providers.manage`.
+    Forbidden,
     /// Remote artwork upstream fetch or image decode failed.
     ArtFetchFailed(String),
     /// Remote track cannot be streamed for a closed structured reason.
@@ -98,6 +102,7 @@ impl fmt::Display for ProvidersFailure {
                 f.write_str(msg)
             }
             Self::Busy => f.write_str("too many concurrent streams for this provider"),
+            Self::Forbidden => f.write_str("providers.manage is required"),
             Self::ArtFetchFailed(reason) => write!(f, "remote artwork fetch failed: {reason}"),
             Self::TrackUnavailable { reason } => {
                 write!(f, "remote track unavailable ({})", reason.as_str())
@@ -123,6 +128,7 @@ impl Failure for ProvidersFailure {
             Self::NotSupported(_) => NOT_SUPPORTED,
             Self::Busy => BUSY,
             Self::BadRequest(_) => BAD_REQUEST,
+            Self::Forbidden => FORBIDDEN,
             Self::ArtFetchFailed(_) => ART_FETCH_FAILED,
             Self::TrackUnavailable { .. } => TRACK_UNAVAILABLE,
             Self::FormatChanged(_) => FORMAT_CHANGED,
@@ -138,6 +144,7 @@ impl Failure for ProvidersFailure {
             Self::UnknownProvider(_) | Self::NotFound(_) => 404,
             Self::Unavailable(_) | Self::VaultUnavailable(_) | Self::Busy => 503,
             Self::RelinkRequired(_) => 401,
+            Self::Forbidden => 403,
             Self::NotSupported(_) => 501,
             Self::ArtFetchFailed(_) | Self::UpstreamError(_) => 502,
             Self::TrackUnavailable { reason } => reason.http_status(),
@@ -156,6 +163,7 @@ impl Failure for ProvidersFailure {
             Self::VaultIo(_) => "Provider storage failed.",
             Self::NotFound(msg) | Self::NotSupported(msg) | Self::BadRequest(msg) => msg,
             Self::Busy => "Too many concurrent streams are open for this provider.",
+            Self::Forbidden => "Managing providers needs the providers.manage permission.",
             Self::ArtFetchFailed(_) => "Remote artwork could not be loaded.",
             Self::TrackUnavailable { reason } => match reason {
                 UnavailableReason::Drm => {

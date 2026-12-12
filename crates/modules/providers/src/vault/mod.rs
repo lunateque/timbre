@@ -11,6 +11,9 @@
 
 mod aad;
 mod keyfile;
+mod settings;
+
+pub(crate) use settings::StoredSettings;
 
 use crate::accounts::AccountSummary;
 use crate::config::shared_db;

@@ -313,19 +313,25 @@ impl PluginClient {
         Ok((header, stream))
     }
 
-    /// Execute `account.begin_link` against the plugin.
+    /// Execute `account.begin_link` against the plugin, passing the client's
+    /// loopback `redirect_uri` when it has one.
     ///
     /// # Errors
     /// Returns `plugin.*` transport, RPC, timeout, or protocol errors.
     pub async fn begin_link(
         &self,
         method: Option<&str>,
+        redirect_uri: Option<&str>,
         deadline: Duration,
     ) -> Fallible<LinkStart> {
-        let params = match method {
-            Some(m) => serde_json::json!({ "method": m }),
-            None => serde_json::json!({}),
-        };
+        let mut params = serde_json::Map::new();
+        if let Some(m) = method {
+            params.insert("method".to_owned(), m.into());
+        }
+        if let Some(uri) = redirect_uri {
+            params.insert("redirect_uri".to_owned(), uri.into());
+        }
+        let params = serde_json::Value::Object(params);
         let value = self
             .call("account.begin_link", None, params, deadline)
             .await?;

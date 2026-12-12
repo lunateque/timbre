@@ -14,6 +14,7 @@ mod frame_io;
 pub mod lyrics;
 pub mod protocol;
 pub mod runtime;
+pub mod setup;
 pub mod sys;
 pub mod writer;
 
@@ -27,5 +28,9 @@ pub use protocol::{
     HostHello, PROTOCOL_VERSION, PluginError, PluginHello, Request,
 };
 pub use runtime::{ProviderHandler, RequestCtx, ResponseOutcome, StreamProducer, run, run_with_io};
+pub use setup::{
+    AuthHint, CaptureKind, ConfigFieldSpec, ConfigRequirement, RESERVED_CONFIG_KEYS,
+    is_valid_config_key,
+};
 pub use sys::{IpcPipes, claim_ipc as init, spawn_child as spawn};
 pub use writer::DataWriter;

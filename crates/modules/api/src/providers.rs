@@ -57,15 +57,17 @@ pub(crate) fn list(ctx: Ctx, _req: Request) -> BoxFuture<Fallible<Response>> {
             Err(err) => return Ok(err.into_response(&ctx)),
         };
         match providers.status(&ctx, &user).await {
-            Ok(list) => Ok(json_ok(&ProvidersListWire {
-                providers: list.into_iter().map(provider_status_wire).collect(),
-            })),
+            Ok(list) => {
+                let mut entries: Vec<_> = list.into_iter().map(provider_status_wire).collect();
+                crate::providers_setup::merge_setup(&ctx, &mut entries).await;
+                Ok(json_ok(&ProvidersListWire { providers: entries }))
+            }
             Err(err) => Ok(ApiError::Domain(err).into_response(&ctx)),
         }
     })
 }
 
-/// `POST /api/v1/providers/{provider}/link`.
+/// `POST /api/v1/providers/{provider}/link` (also `/auth/start`).
 pub(crate) fn begin_link(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
     Box::pin(async move {
         let user = match actor(&ctx) {
@@ -85,7 +87,13 @@ pub(crate) fn begin_link(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>
             Err(err) => return Ok(err.into_response(&ctx)),
         };
         match providers
-            .begin_link(&ctx, &user, &provider, body.method.as_deref())
+            .begin_link(
+                &ctx,
+                &user,
+                &provider,
+                body.method.as_deref(),
+                body.redirect_uri.as_deref(),
+            )
             .await
         {
             Ok(start) => Ok(json_ok(&link_start_wire(start))),
@@ -94,7 +102,10 @@ pub(crate) fn begin_link(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>
     })
 }
 
-/// `POST /api/v1/providers/{provider}/link/complete`.
+/// `POST /api/v1/providers/{provider}/link/complete` (also `/auth/complete`).
+///
+/// A device flow that is still waiting answers `409` `plugin.auth_pending`
+/// or `plugin.auth_slow_down` with `error.retry_after_secs`.
 pub(crate) fn complete_link(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Response>> {
     Box::pin(async move {
         let user = match actor(&ctx) {
@@ -123,7 +134,12 @@ pub(crate) fn complete_link(ctx: Ctx, req: Request) -> BoxFuture<Fallible<Respon
             .await
         {
             Ok(status) => Ok(json_ok(&provider_status_wire(status))),
-            Err(err) => Ok(ApiError::Domain(err).into_response(&ctx)),
+            Err(err) => {
+                match crate::providers_setup::pending_link_response(&ctx, &provider, &*err).await {
+                    Some(pending) => Ok(pending),
+                    None => Ok(ApiError::Domain(err).into_response(&ctx)),
+                }
+            }
         }
     })
 }

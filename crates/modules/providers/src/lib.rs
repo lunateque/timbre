@@ -14,6 +14,7 @@ pub mod log_events;
 mod open;
 mod permits;
 mod service;
+mod setup;
 mod snapshot_cache;
 mod supervisor;
 mod vault;
@@ -26,14 +27,17 @@ mod tests_art;
 mod tests_discovery;
 #[cfg(test)]
 mod tests_locators;
+#[cfg(test)]
+mod tests_setup;
 
 pub use config::{ArtFetchPolicyOverride, StreamFetchPolicyOverride};
+pub use setup::MANAGE;
 
 use crate::config::Settings;
 use crate::failures::ProvidersFailure;
 use crate::service::{ProvidersCore, ProvidersService};
 use std::sync::Arc;
-use timbre_kernel::providers::{ProviderDiscovery, Providers, RemoteArtwork};
+use timbre_kernel::providers::{ProviderDiscovery, ProviderSetup, Providers, RemoteArtwork};
 use timbre_kernel::signals::UserRemoved;
 use timbre_kernel::{Ctx, Fallible, Port, Registry, log};
 
@@ -81,8 +85,10 @@ fn on_user_removed(ctx: &Ctx, signal: &UserRemoved) -> Fallible {
     Ok(())
 }
 
-/// Register the `providers` module, its SQLite schema, `Providers` and
-/// `RemoteArtwork` ports, user-removal signal handler, and plugin supervisor job.
+/// Register the `providers` module, its SQLite schema, the `Providers`,
+/// `RemoteArtwork`, `ProviderDiscovery` and `ProviderSetup` ports, the
+/// `providers.manage` permission, the user-removal signal handler and the
+/// plugin supervisor job.
 ///
 /// # Errors
 /// Returns a registration failure if a port, migration, or job conflicts.
@@ -90,9 +96,15 @@ pub fn register(registry: &mut Registry) -> Fallible {
     let service = Arc::new(ProvidersService::new());
     registry.config_check(configure);
     registry.migration("providers", 1, include_str!("schema.sql"))?;
+    registry.migration("providers", 2, include_str!("schema_2.sql"))?;
+    registry.permission(
+        MANAGE,
+        "Change provider plugin settings and turn plugins on or off",
+    )?;
     registry.provide::<dyn Providers>(service.clone())?;
     registry.provide::<dyn RemoteArtwork>(service.clone())?;
     registry.provide::<dyn ProviderDiscovery>(service.clone())?;
+    registry.provide::<dyn ProviderSetup>(service.clone())?;
     registry.provide::<dyn ProvidersState>(service)?;
     registry.on::<UserRemoved>(on_user_removed);
     registry.job(log_events::SUPERVISE, supervisor::supervise_job)?;

@@ -48,6 +48,7 @@ pub(crate) fn run_suite(opts: &CliOptions) -> Vec<CheckResult> {
         }
     };
 
+    results.extend(crate::checks_setup::run(&hello));
     results.push(check_ping_pong(&mut session, opts.timeout));
     results.push(check_unknown_op(&mut session, opts.timeout));
     results.push(check_concurrent_interleaved(&mut session, opts.timeout));

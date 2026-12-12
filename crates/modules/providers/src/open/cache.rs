@@ -128,6 +128,15 @@ impl LocatorCache {
             .retain(|k, _| !(&k.user == user && k.track.source.provider() == Some(provider)));
     }
 
+    /// Drop every locator of `provider`, whose plugin was restarted with
+    /// other settings.
+    pub(crate) fn invalidate_provider(&self, provider: &ProviderId) {
+        self.entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|k, _| k.track.source.provider() != Some(provider));
+    }
+
     pub(crate) fn invalidate_user(&self, user: &UserName) {
         self.entries
             .lock()

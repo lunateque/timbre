@@ -15,6 +15,7 @@ mod playlists;
 mod profile;
 mod providers;
 mod providers_discovery;
+mod providers_setup;
 mod radio;
 mod stream;
 mod support;
@@ -220,6 +221,36 @@ const AUTHED_ROUTES: &[(Method, &str, RouteHandler)] = &[
         Method::Delete,
         "/api/v1/providers/{provider}",
         providers::unlink,
+    ),
+    (
+        Method::Post,
+        "/api/v1/providers/{provider}/auth/start",
+        providers::begin_link,
+    ),
+    (
+        Method::Post,
+        "/api/v1/providers/{provider}/auth/complete",
+        providers::complete_link,
+    ),
+    (
+        Method::Get,
+        "/api/v1/providers/{provider}/config",
+        providers_setup::get_config,
+    ),
+    (
+        Method::Put,
+        "/api/v1/providers/{provider}/config",
+        providers_setup::put_config,
+    ),
+    (
+        Method::Delete,
+        "/api/v1/providers/{provider}/config/{key}",
+        providers_setup::delete_config_key,
+    ),
+    (
+        Method::Post,
+        "/api/v1/providers/{provider}/enabled",
+        providers_setup::set_enabled,
     ),
     (
         Method::Get,

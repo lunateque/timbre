@@ -14,7 +14,6 @@ pub(crate) enum SecretKind {
     /// Per-user linked provider account (`providers_account`).
     User,
     /// Operator-scoped provider secret (`providers_secret`).
-    #[cfg(test)]
     Admin,
 }
 
@@ -22,7 +21,6 @@ impl SecretKind {
     const fn label(self) -> &'static [u8] {
         match self {
             Self::User => b"user",
-            #[cfg(test)]
             Self::Admin => b"admin",
         }
     }

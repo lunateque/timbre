@@ -23,6 +23,20 @@ tolerates absent ports by answering `501 api.unavailable` in the JSON error
 envelope, and `GET /api/v1/capabilities` dynamically reports registered auth
 modes and modules.
 
+## Provider setup routes
+
+`GET /api/v1/providers` adds each plugin's setup fields (`enabled`,
+`setup_state`, `config_fields`, `missing_required_config`,
+`missing_playback_config`, `auth_hints`, `last_error`) when the
+`ProviderSetup` port is present. `GET`/`PUT /api/v1/providers/{provider}/config`,
+`DELETE /api/v1/providers/{provider}/config/{key}` and
+`POST /api/v1/providers/{provider}/enabled` call that port, which checks
+`providers.manage`. `/auth/start` and `/auth/complete` are the same handlers
+as `/link` and `/link/complete`; a device flow still waiting answers `409`
+`plugin.auth_pending` or `plugin.auth_slow_down` with
+`error.retry_after_secs` and `Retry-After` (the plugin's
+`poll_interval_secs`, plus five seconds for a slow down).
+
 ## Entity source routes
 
 - `PUT /api/v1/entities/{id}/links/{track}`: pin local track `track` onto the

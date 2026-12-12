@@ -1,6 +1,7 @@
 //! `/api/v1/providers` wire request/response DTOs and kernel conversions.
 
 use crate::model_meta::{ItemMetaWire, item_meta_wire};
+use crate::model_provider_setup::ProviderSetupWire;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use timbre_kernel::Secret;
@@ -48,6 +49,9 @@ pub struct ProviderStatusWire {
     /// Non-secret display name of the linked account, when present.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_display: Option<String>,
+    /// Setup fields; absent when the server runs without provider setup.
+    #[serde(flatten)]
+    pub setup: Option<ProviderSetupWire>,
 }
 
 /// Optional JSON request body for `POST /api/v1/providers/{provider}/link`.
@@ -57,6 +61,10 @@ pub struct BeginLinkRequest {
     /// Optional auth flow variant (`"oauth_pkce"`, `"device_code"`, `"token"`).
     #[serde(default)]
     pub method: Option<String>,
+    /// Loopback URI the client listens on for an authorization code flow
+    /// (`http://127.0.0.1:<port>/...` or `http://[::1]:<port>/...`).
+    #[serde(default)]
+    pub redirect_uri: Option<String>,
 }
 
 /// First step returned by `POST /api/v1/providers/{provider}/link`.
@@ -239,6 +247,7 @@ pub fn provider_status_wire(status: ProviderStatus) -> ProviderStatusWire {
         health: status.health.as_str(),
         account_linked: status.account_linked,
         account_display: status.account_display,
+        setup: None,
     }
 }
 

@@ -35,6 +35,21 @@ indexes. `TIMBRE_FIXTURE_LEGACY` limits it to the
 original six capabilities and `TIMBRE_FIXTURE_ACCOUNT_OPTIONAL` sets
 `account_optional` in its `HELLO`.
 
+`setup` holds what a plugin declares for operator setup: `config_fields`
+(settings read from `TIMBRE_*` environment variables, which the host stores
+encrypted and passes at spawn) and `auth_hints` (interactive link flows,
+preferred first). A plugin must answer `HELLO` without any of its settings;
+operations that need a missing one answer `PluginError::config_missing`.
+Device flows answer `PluginError::auth_pending` and
+`PluginError::auth_slow_down` from `account.complete_link`, and
+`account.begin_link` receives the client's loopback `redirect_uri` in its
+params. The fixture declares `TIMBRE_FIXTURE_TOKEN` (required, and checked
+by `search`, under `TIMBRE_FIXTURE_REQUIRE_TOKEN`) and
+`TIMBRE_FIXTURE_REGION`, echoes `redirect_uri` into its authorization URL,
+and answers the device poll tokens `fixture-poll-pending` and
+`fixture-poll-slow` with the two waits. The conformance tool checks the
+declarations as `setup.config_fields` and `setup.auth_hints`.
+
 ## Ports
 
 None. Plugins are external child processes communicating solely over the

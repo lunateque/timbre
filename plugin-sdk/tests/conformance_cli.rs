@@ -40,6 +40,13 @@ fn conformance_cli_passes_against_provider_fixture_in_json_mode() {
     );
     let report: serde_json::Value = serde_json::from_str(&stdout).expect("valid json report");
     assert_eq!(report["failed"].as_u64(), Some(0));
+    for id in ["setup.config_fields", "setup.auth_hints"] {
+        let check = report["checks"]
+            .as_array()
+            .and_then(|checks| checks.iter().find(|c| c["id"] == id))
+            .unwrap_or_else(|| panic!("{id} missing: {stdout}"));
+        assert_eq!(check["status"], "pass", "{id}: {stdout}");
+    }
     assert!(
         report["passed"].as_u64().unwrap_or(0) >= 10,
         "expected at least 10 passing checks: {stdout}"

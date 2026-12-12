@@ -20,6 +20,7 @@ use timbre_kernel::page::{Page, PageRequest};
 use timbre_kernel::providers::{
     ClientDrmSession, CollectionKind, FormatPref, LinkCompletion, LinkStart, Opened, ProviderItem,
     ProviderSearchPage, ProviderStatus, Providers, RemoteArtwork, SearchQuery, StreamHead,
+    is_loopback_redirect_uri,
 };
 use timbre_kernel::signals::ProviderUnlinked;
 use timbre_kernel::{BoxFuture, Ctx, Fallible, Port, log};
@@ -132,13 +133,26 @@ impl Providers for ProvidersService {
         _user: &UserName,
         provider: &ProviderId,
         method: Option<&str>,
+        redirect_uri: Option<&str>,
     ) -> BoxFuture<Fallible<LinkStart>> {
         let core = Arc::clone(&self.core);
         let provider = provider.clone();
         let method = method.map(str::to_owned);
+        let redirect_uri = redirect_uri.map(str::to_owned);
         Box::pin(async move {
+            if redirect_uri
+                .as_deref()
+                .is_some_and(|uri| !is_loopback_redirect_uri(uri))
+            {
+                return Err(ProvidersFailure::BadRequest(
+                    "redirect_uri must be http://127.0.0.1:<port>/... or http://[::1]:<port>/...",
+                )
+                .boxed());
+            }
             let client = core.supervisor.client(&provider)?;
-            client.begin_link(method.as_deref(), LINK_TIMEOUT).await
+            client
+                .begin_link(method.as_deref(), redirect_uri.as_deref(), LINK_TIMEOUT)
+                .await
         })
     }
 

@@ -54,6 +54,8 @@ fn mock_hello() -> PluginHello {
         ],
         fetch_hosts: vec!["cdn.fixture.invalid".to_owned()],
         account_optional: false,
+        config_fields: Vec::new(),
+        auth_hints: Vec::new(),
     }
 }
 

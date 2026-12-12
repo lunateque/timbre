@@ -6,6 +6,7 @@ mod args;
 mod checks;
 mod checks_discovery;
 mod checks_ops;
+mod checks_setup;
 mod session;
 
 use args::{ConformanceReport, parse_args};

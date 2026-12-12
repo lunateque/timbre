@@ -35,3 +35,11 @@ pub const HOST_OUTSIDE_ALLOWLIST: LogEvent = LogEvent::new("providers.host_outsi
 pub const LOCATOR_REFRESHED: LogEvent = LogEvent::new("providers.locator_refreshed");
 /// A plugin item carried keys outside the protocol; they were kept in `ext`.
 pub const ITEM_EXTRA_FIELDS: LogEvent = LogEvent::new("providers.item_extra_fields");
+/// An operator stored or removed plugin settings (key names only).
+pub const CONFIG_CHANGED: LogEvent = LogEvent::new("providers.config_changed");
+/// An operator turned a plugin on or off.
+pub const ENABLED_CHANGED: LogEvent = LogEvent::new("providers.enabled_changed");
+/// One plugin was restarted with new settings.
+pub const RELOADED: LogEvent = LogEvent::new("providers.reloaded");
+/// A stored plugin setting could not be decrypted and was skipped.
+pub const CONFIG_UNREADABLE: LogEvent = LogEvent::new("providers.config_unreadable");

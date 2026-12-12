@@ -59,6 +59,7 @@ struct RawPluginSection {
     extra_hosts: Vec<String>,
     proxy_url: Option<String>,
     requires_account: Option<bool>,
+    enabled: Option<bool>,
 }
 
 /// Validated configuration for one external provider plugin.
@@ -75,6 +76,8 @@ pub(crate) struct PluginEntry {
     /// Admin override; `None` follows the plugin's `HELLO` (fail-safe `true`
     /// until the plugin has said otherwise).
     pub(crate) requires_account: Option<bool>,
+    /// `enabled` from `timbre.toml`; a value an operator stored wins.
+    pub(crate) enabled: bool,
 }
 
 /// Resolved runtime settings for the `providers` module.
@@ -210,6 +213,7 @@ fn parse_plugin_entry(raw_id: &str, entry: RawPluginSection) -> Fallible<PluginE
         extra_hosts: entry.extra_hosts,
         proxy_url,
         requires_account: entry.requires_account,
+        enabled: entry.enabled.unwrap_or(true),
     })
 }
 

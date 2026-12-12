@@ -4,6 +4,7 @@
 use crate::credit::INITIAL_WINDOW;
 use crate::failures::{PluginFailure, ProtocolViolation};
 use crate::frame::{HELLO_MAGIC, MAX_DATA_FRAME, PROTOCOL_VERSION};
+use crate::setup::{WireAuthHint, WireConfigField};
 use serde::{Deserialize, Serialize};
 use timbre_kernel::entity::{Delivery, ProviderId};
 use timbre_kernel::providers::{ProviderAuthKind, ProviderCapability, ProviderDescriptor};
@@ -234,6 +235,12 @@ pub struct PluginHello {
     /// `auth_kind` offers linking.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub account_optional: bool,
+    /// Declared settings; read through [`PluginHello::config_fields`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub config_fields: Vec<WireConfigField>,
+    /// Declared link flows; read through [`PluginHello::auth_hints`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auth_hints: Vec<WireAuthHint>,
 }
 
 impl PluginHello {

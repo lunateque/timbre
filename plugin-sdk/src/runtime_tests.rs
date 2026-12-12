@@ -85,6 +85,8 @@ impl ProviderHandler for TestHandler {
             capabilities: vec![Capability::Read],
             fetch_hosts: vec![],
             account_optional: false,
+            config_fields: vec![],
+            auth_hints: vec![],
         }
     }
 

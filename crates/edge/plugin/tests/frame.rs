@@ -229,6 +229,8 @@ fn fail_fast_rejects_malformed_headers_and_payloads() {
         capabilities: vec![PluginCapability::Search],
         fetch_hosts: vec![],
         account_optional: false,
+        config_fields: Vec::new(),
+        auth_hints: Vec::new(),
     };
     assert_eq!(bad_provider.encode().unwrap_err().code(), PROTOCOL_ERROR);
 }

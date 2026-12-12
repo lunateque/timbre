@@ -41,6 +41,8 @@ fn mock_hello() -> PluginHello {
         capabilities: vec![PluginCapability::Search, PluginCapability::Read],
         fetch_hosts: vec![],
         account_optional: false,
+        config_fields: Vec::new(),
+        auth_hints: Vec::new(),
     }
 }
 

@@ -351,7 +351,7 @@ fn real_fixture_link_search_head_stream_and_unlink_signal() {
         assert_eq!(unauthed.status(), 401);
 
         let start = providers
-            .begin_link(&ctx, &alice, &fixture, Some("oauth_pkce"))
+            .begin_link(&ctx, &alice, &fixture, Some("oauth_pkce"), None)
             .await
             .expect("begin_link");
         assert!(matches!(start, LinkStart::OAuthUrl { .. }));
