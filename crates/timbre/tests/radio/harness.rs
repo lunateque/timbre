@@ -83,8 +83,10 @@ impl Stack {
         let policy = RadioFetchPolicyOverride(FetchPolicy {
             allow_http: true,
             any_public_host: true,
-            timeout: Duration::from_secs(5),
-            idle_timeout: Duration::from_secs(5),
+            // A loopback connect on a loaded Windows host can wait seconds
+            // on SYN retransmits; these tests are not about upstream latency.
+            timeout: Duration::from_secs(30),
+            idle_timeout: Duration::from_secs(30),
             allowed_ports: vec![upstream_port],
             allow_loopback_for_tests: true,
             ..FetchPolicy::default()

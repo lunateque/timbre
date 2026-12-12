@@ -308,7 +308,9 @@ mod tests {
         let live_addr = live_listener.local_addr().expect("live addr");
         let accept = tokio::spawn(async move { live_listener.accept().await.is_ok() });
 
-        let deadline = Instant::now() + Duration::from_secs(3);
+        // Windows retries a refused connect for about 2 s before giving up,
+        // and a loaded host can add seconds more to the live connect.
+        let deadline = Instant::now() + Duration::from_secs(30);
         let stream = connect_any_pinned(&[dead_addr, live_addr], "dual.example", deadline)
             .await
             .expect("should fall back to live address");
