@@ -103,6 +103,11 @@ exactly one may exist and only the kernel calls it, so it registers through
 reserves capacity before asking the provider and settles it exactly once,
 including when the check is cancelled.
 
+`Permits` caps concurrent async work: `capacity` holders run, up to
+`max_waiting` more wait first come first served for at most `max_wait`, and
+`acquire` resolves to `None` for a caller that finds the queue full or runs
+out of time. Dropping a waiting `Acquire` gives up its place.
+
 Every list method pages with a `Cursor` and serves at most
 `page::MAX_PAGE_LIMIT` (500) items; a larger `limit` is refused by the
 provider, never silently clamped. `Catalog::search` is the single exception to

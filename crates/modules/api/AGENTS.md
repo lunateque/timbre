@@ -87,4 +87,6 @@ Subscribes to `Started` to log `api.started`.
 - `api.unavailable`: a required optional port is not registered on this server.
 - `api.not_found`: the requested resource or artwork was not found.
 - `api.media_io`: reading a cached artwork file failed or exceeded the size cap.
-- `api.busy`: cover-art decoding concurrency cap reached (`503`).
+- `api.busy`: cover-art work runs 8 at a time with up to 64 more queued for
+  at most 10 s each; a request that finds the queue full or times out
+  answers `503`.

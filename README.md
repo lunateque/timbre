@@ -50,7 +50,7 @@ cargo xtask module remove radio   # takes it out again
 
 ```sh
 cargo build --release
-./target/release/timbre init --music /srv/music --admin anuar --device phone
+./target/release/timbre init --music /srv/music --admin admin --device phone
 ./target/release/timbre --config timbre.toml scan
 ./target/release/timbre --config timbre.toml library explain <file>
 ./target/release/timbre --config timbre.toml audit --since 2026-11-01
@@ -104,6 +104,13 @@ When a local file with the same ISRC or MusicBrainz recording id is scanned, it 
 track under the same id: playlists, stars and history stay as they were. Links can be pinned, rejected or reset per
 track and survive rescans. `POST /api/v1/entities/{id}/archive` copies a track into the library only when its source
 marks it as archivable and an import directory is configured; everything else is refused.
+
+When a remote track's own source refuses it before any audio is sent, the server plays the same recording from the
+library or another ready source under the original id, matched by ISRC or by a strict title, artist and duration
+match; `[providers] fallback_enabled` and `fallback_order` control it. A source account that needs linking again
+answers `409`, never `401`, so clients keep their Timbre session. Admins with `providers.manage` set a plugin's
+declared settings and turn it on or off through `/api/v1/providers/{id}/config` and `/enabled`; each change restarts
+only that plugin.
 
 ### Internet radio
 
